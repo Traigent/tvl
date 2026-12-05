@@ -15,11 +15,6 @@ on:
       - "python/**"
       - "tvl_tools/**"
   workflow_dispatch:
-    inputs:
-      deploy_ref:
-        description: "Git ref to deploy"
-        required: false
-        default: "main"
 
 concurrency:
   group: deploy-tvl-website
@@ -39,10 +34,14 @@ jobs:
       TVL_WEBSITE_CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.TVL_WEBSITE_CLOUDFRONT_DISTRIBUTION_ID }}
 
     steps:
+      - name: Require main
+        run: |
+          test "$GITHUB_REF" = "refs/heads/main"
+
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.inputs.deploy_ref || github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Validate deployment settings
