@@ -1,7 +1,7 @@
 (* TVL — Abstract syntax oriented EBNF *)
 (* Formal specification for Tuned Variables Language *)
 
-module        = header, environment, evaluation_set, tvars, [ cvars ], [ constraints ], objectives, promotion_policy, [ policies ], [ composites ], [ requirements ], [ monitors ], [ responses ], [exploration] ;
+module        = header, environment, evaluation_set, tvars, [ cvars ], [ constraints ], objectives, promotion_policy, [ policies ], [ composites ], [ requirements ], [ realizations ], [ monitors ], [ responses ], [exploration] ;
 tvl_pack      = "tvl_version", ":", ( "\"1.3\"" | "\"1.4\"" | "\"1.5\"" ), ",", "pack", ":", "{", "module", ":", ident, "}", ",",
                 requirements, ",", pack_monitors, [ ",", responses ] ;                   (* D3 = A *)
 
@@ -14,7 +14,11 @@ environment   = "environment", ":", "{",
                 [ ",", "context", ":", object ],         (* numeric environment facts used by operational preconditions *)
                 "}" ;
 
-evaluation_set = "evaluation_set", ":", "{", "dataset", ":", string, [ ",", "seed", ":", integer ], "}" ;
+evaluation_set = "evaluation_set", ":", "{", "dataset", ":", string, [ ",", "seed", ":", integer ],
+                [ ",", "version", ":", integer ], [ ",", "examples", ":", integer ], [ ",", "holdout", ":", holdout_spec ], "}" ;
+(* TVL 1.8 (RFC 0013 §2.3): the four count keys and the holdout partition require tvl_version "1.8". *)
+holdout_spec  = "{", "dataset", ":", string, [ ",", "seed", ":", integer ], [ ",", "digest", ":", string ],
+                [ ",", "examples", ":", integer ], [ ",", "sealed", ":", boolean ], "}" ;
 
 (* ==================== TYPE SYSTEM ==================== *)
 (* TVL supports a closed set of types with product semantics for tuples *)
@@ -124,13 +128,15 @@ stop_kind     = "signal_accept" | "external_accept" | "exhausted" ;  (* v1 regis
 requirements  = "requirements", ":", "[", [ req_decl, { ",", req_decl } ], "]" ;
 req_decl      = rate_req | zero_req | recovery_req | liveness_req | aggregate_req ;       (* SEALED *)
 rate_req      = "{", "name", ":", runtime_ident, ",", "kind", ":", "rate_bound", ",", "unit", ":", unit_kind,
-                [ ",", "among", ":", checker_pred ], ",", "violation", ":", pred, ",", "max_rate", ":", number, "}" ;
+                [ ",", "among", ":", checker_pred ], ",", "violation", ":", pred, ",", "max_rate", ":", number, [ ",", "blocks_promotion", ":", boolean ], "}" ;
 zero_req      = "{", "name", ":", runtime_ident, ",", "kind", ":", "zero_tolerance", ",", "unit", ":", unit_kind,
-                [ ",", "among", ":", checker_pred ], ",", "violation", ":", exact_pred, "}" ;
+                [ ",", "among", ":", checker_pred ], ",", "violation", ":", ( exact_pred | checker_pred ), [ ",", "blocks_promotion", ":", boolean ], "}" ;
+(* TVL 1.8 (RFC 0013 §2.2): a checker violation under zero_tolerance requires tvl_version "1.8"
+   and evidence sources evaluation_set or customer_side. *)
 recovery_req  = "{", "name", ":", runtime_ident, ",", "kind", ":", "recovery_time", ",", "unit", ":", "episode",
-                ",", "of", ":", runtime_ident, ",", "within_hours", ":", integer, "}" ;
+                ",", "of", ":", runtime_ident, ",", "within_hours", ":", integer, [ ",", "blocks_promotion", ":", boolean ], "}" ;
 liveness_req  = "{", "name", ":", runtime_ident, ",", "kind", ":", "evidence_liveness", ",", "unit", ":", "window",
-                ",", "of", ":", runtime_ident, ",", "max_stale_windows", ":", integer, "}" ;
+                ",", "of", ":", runtime_ident, ",", "max_stale_windows", ":", integer, [ ",", "blocks_promotion", ":", boolean ], "}" ;
 unit_kind     = "trace" | "invocation" ;
 pred          = metric_pred | exact_pred | checker_pred ;
 exact_pred    = "{", "pattern", ":", "absence", ",", "a", ":", sel, "}"
@@ -161,10 +167,20 @@ status        = "running" | "completed" | "failed" | "rejected" ;
 
 (* TVL 1.5 (RFC 0005 §2.3): census aggregate requirement; requires tvl_version "1.5". *)
 aggregate_req = "{", "name", ":", runtime_ident, ",", "kind", ":", "aggregate_bound", ",", "unit", ":", unit_kind,
-                [ ",", "among", ":", checker_pred ], ",", "aggregate", ":", aggregate_spec, ",", "bound", ":", bound_spec, "}" ;
-aggregate_spec = "{", "op", ":", ( "sum" | "mean" ), ",", "metric", ":", ( "cost_usd" | "score" ),
+                [ ",", "among", ":", checker_pred ], ",", "aggregate", ":", aggregate_spec, ",", "bound", ":", bound_spec, [ ",", "blocks_promotion", ":", boolean ], "}" ;
+aggregate_spec = "{", "op", ":", ( "sum" | "mean" ), ",", "metric", ":", ( "cost_usd" | "latency_ms" | "score" ),
                 ",", "source_digest", ":", fingerprint, "}" ;
 bound_spec    = "{", "lte", ":", number, "}" | "{", "gte", ":", number, "}" ;
+
+(* TVL 1.8 (RFC 0013 §2.4): one Realization per requirement with a promotion monitor; requires tvl_version "1.8".
+   Shape is closed here; the realized rule (§2.5) and the evidence rule (§2.6) are lints. *)
+realizations  = "realizations", ":", "[", [ realization, { ",", realization } ], "]" ;
+realization   = "{", "name", ":", runtime_ident, ",", "requirement", ":", runtime_ident,
+                [ ",", "status", ":", ( "confirmed" | "stale" ) ],
+                [ ",", "implementation", ":", "[", [ impl_ref, { ",", impl_ref } ], "]" ],
+                [ ",", "checker", ":", checker_id ],
+                [ ",", "examples", ":", "{", [ "tuning", ":", integer ], [ ",", "holdout", ":", integer ], "}" ], "}" ;
+impl_ref      = "{", ( "variable", ":", ident | "code", ":", ident ), "}" ;
 
 monitors      = "monitors", ":", "[", [ mon_decl, { ",", mon_decl } ], "]" ;
 pack_monitors = "monitors", ":", "[", [ pack_mon_decl, { ",", pack_mon_decl } ], "]" ;
