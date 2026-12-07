@@ -1,0 +1,141 @@
+case_format: tvl-runtime-case/1
+family: promotion
+description: n = 28 at max_rate 0.10 and confidence 0.95 with no failure is never
+  MET; n = 29 is
+spec_refs:
+- formalization/rfc-0013-requirements-and-realizations.md#26-evidence-rule-how-large-k-must-be
+- formalization/rfc-0013-requirements-and-realizations.md#4-semantics-and-proofs
+module:
+  tvl:
+    module: examples.realizations.release_requirements
+  tvl_version: '1.8'
+  environment:
+    snapshot_id: '2026-12-01T00:00:00Z'
+  evaluation_set:
+    dataset: release_requirements_tuning
+    version: 3
+    examples: 50
+    holdout:
+      dataset: release_requirements_holdout
+      digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      examples: 40
+      sealed: true
+  tvars:
+  - name: prompt_variant
+    type: enum[str]
+    domain:
+    - v1
+    - v2
+    - v3
+  - name: temperature
+    type: enum[float]
+    domain:
+    - 0.0
+    - 0.3
+    - 0.7
+  - name: max_output_tokens
+    type: enum[int]
+    domain:
+    - 256
+    - 512
+    - 1024
+  objectives:
+  - name: quality
+    direction: maximize
+  promotion_policy:
+    dominance: epsilon_pareto
+    alpha: 0.05
+    min_effect:
+      quality: 0.02
+  requirements:
+  - name: R1
+    kind: rate_bound
+    unit: invocation
+    violation:
+      checker: customer:M1
+      label_in:
+      - failed
+    max_rate: 0.1
+  - name: R4
+    kind: zero_tolerance
+    unit: invocation
+    violation:
+      checker: customer:M4
+      label_in:
+      - failed
+  - name: R6
+    kind: aggregate_bound
+    unit: invocation
+    aggregate:
+      op: mean
+      metric: cost_usd
+      source_digest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    bound:
+      lte: 0.05
+  monitors:
+  - name: R1_gate
+    requirement: R1
+    phase: promotion
+    evidence:
+      source: evaluation_set
+    decision:
+      method: clopper_pearson_rational_v2
+      confidence: 0.95
+      false_alarm_budget: 0.05
+  - name: R4_gate
+    requirement: R4
+    phase: promotion
+    evidence:
+      source: evaluation_set
+    decision:
+      method: exact_count_v1
+      min_samples: 12
+  - name: R6_gate
+    requirement: R6
+    phase: promotion
+    evidence:
+      source: evaluation_set
+    decision:
+      method: exact_aggregate_v1
+  realizations:
+  - name: R1_realization
+    requirement: R1
+    status: confirmed
+    implementation:
+    - variable: prompt_variant
+    - variable: temperature
+    checker: customer:M1
+    examples:
+      tuning: 40
+      holdout: 29
+  - name: R4_realization
+    requirement: R4
+    status: confirmed
+    implementation:
+    - variable: prompt_variant
+    - code: agent.redact_secrets
+    checker: customer:M4
+    examples:
+      tuning: 22
+      holdout: 12
+  - name: R6_realization
+    requirement: R6
+    status: confirmed
+    implementation:
+    - variable: max_output_tokens
+input:
+  kind: promotion_monitor
+  monitor: R1_gate
+  outcomes:
+  - n: 28
+    k: 0
+    complete: true
+  - n: 29
+    k: 0
+    complete: true
+expected:
+  monitor_results:
+  - verdict: UNKNOWN
+    reason: inconclusive
+  - verdict: MET
+    reason: null

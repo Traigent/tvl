@@ -135,6 +135,13 @@ class PromotionEvidence:
             out["summary"]["chance_error_codes"] = list(self.chance_error_codes)
         if self.promotion_monitors:
             out["promotion_monitors"] = dict(self.promotion_monitors)
+            non_blocking = [
+                name for name, result in self.promotion_monitors.items()
+                if result.get("blocks_promotion", True) is False and result.get("verdict") != "MET"
+            ]
+            if non_blocking:
+                # RFC 0013 2.2(3): a non-blocking monitor that is not MET is reported, never joined.
+                out["summary"]["non_blocking_not_met"] = non_blocking
         return out
 
 
@@ -402,6 +409,9 @@ def _test_promotion_monitors(
                     "mapped_decision": "NoDecision",
                     "counts": outcome or {},
                 }
+            if req is not None and req.get("blocks_promotion") is False:
+                # RFC 0013 2.2(3): evaluated and reported, left out of the promotion join.
+                evidence.promotion_monitors[m_name]["blocks_promotion"] = False
 
 
 def require_scipy() -> None:
@@ -1181,17 +1191,24 @@ def _non_inferiority_decision(evidence: PromotionEvidence) -> Tuple[str, str]:
     )
 
 def _make_decision(evidence: PromotionEvidence) -> Tuple[str, str]:
-    """Make final promotion decision based on evidence, joining promotion monitors when present."""
+    """Make final promotion decision based on evidence, joining promotion monitors when present.
+
+    A monitor marked ``blocks_promotion: false`` (RFC 0013 2.2(3)) stays in the evidence and is left out of the join.
+    """
     legacy_dec, legacy_reason = _make_legacy_decision(evidence)
-    if legacy_dec == "Error" or not evidence.promotion_monitors:
+    blocking = {
+        name: result for name, result in evidence.promotion_monitors.items()
+        if result.get("blocks_promotion", True) is not False
+    }
+    if legacy_dec == "Error" or not blocking:
         return (legacy_dec, legacy_reason)
     decision = join_promotion_decisions(
-        legacy_dec, [result.get("verdict") for result in evidence.promotion_monitors.values()],
+        legacy_dec, [result.get("verdict") for result in blocking.values()],
     )
     if decision == legacy_dec:
         return (legacy_dec, legacy_reason)
     if decision == "Reject":
-        names = [name for name, result in evidence.promotion_monitors.items() if result["verdict"] == "BREACHED"]
+        names = [name for name, result in blocking.items() if result["verdict"] == "BREACHED"]
         return (decision, f"Promotion monitors breached: {', '.join(names)}")
-    names = [name for name, result in evidence.promotion_monitors.items() if result["verdict"] != "MET"]
+    names = [name for name, result in blocking.items() if result["verdict"] != "MET"]
     return (decision, f"Promotion monitors inconclusive: {', '.join(names)}")

@@ -1230,7 +1230,7 @@ Every diagnostic has the same shape as the codes above: `{ code, message, path, 
 | `runtime_max_active_obligations_out_of_range` | error | lint | `limits.max_active_obligations` is below 1 | use an integer >= 1 |
 | `runtime_max_tracked_correlations_out_of_range` | error | lint | `limits.max_tracked_correlations` is below 1 | use an integer >= 1 |
 | `runtime_burn_out_of_range` | error | lint | a burn monitor whose `threshold_factor`, written b here, is <= 1, or with b times `max_rate` >= 1, or that can never breach at `min_samples` | choose b > 1 with b times `max_rate` < 1 and a `min_samples` that can breach |
-| `runtime_zero_tolerance_inexact` | error | lint | a `zero_tolerance` violation that is a metric or a checker rather than an exact pattern | use an exact pattern, or switch to `rate_bound` |
+| `runtime_zero_tolerance_inexact` | error | lint | a `zero_tolerance` violation that is a metric, or a checker in a module below 1.8, rather than an exact pattern | use an exact pattern, switch to `rate_bound`, or declare `tvl_version: "1.8"` for a checker |
 | `runtime_among_not_checker` | error | lint | an `among` that is a metric or an exact pattern; 1.3 defines population membership only for checker labels | select the population with a checker, or drop `among` |
 | `runtime_zero_tolerance_incomplete` | error | lint | a `zero_tolerance` monitor declares `sampling`; a sampled window can never be complete, so `MET` would be unreachable | remove `sampling` |
 | `runtime_protocol_nondeterministic` | error | lint | a protocol has two transitions for one (state, event), an event matching two alphabet entries, an undeclared state or selector, or overlapping accepting and rejecting states | make the state machine deterministic and declare every state |
@@ -1303,7 +1303,8 @@ Reactive constructs require quoted `tvl_version` "1.4" or later ("1.5" is also a
 
 | Code | Severity | Reported by | What it means | What to do |
 |---|---|---|---|---|
-| `missing_monitor_counts` | readiness issue (exit 2) | gate | a promotion monitor has no `monitor_outcomes.<monitor name>` in the candidate bundle, or its `k` is greater than `n` | supply `{ n, k }`, where `n` counts the resolved evaluation-set units in the monitor's population and `k` the violating ones (and `complete: true` for a zero-tolerance monitor) |
+| `missing_monitor_counts` | readiness issue (exit 2) | gate | a promotion monitor has no `monitor_outcomes.<monitor name>` in the candidate bundle, or its `k` is greater than `n`; for a promotion `aggregate_bound` monitor (1.8), the outcome is not `{ n, sum, complete }` | supply `{ n, k }`, where `n` counts the resolved evaluation-set units in the monitor's population and `k` the violating ones (and `complete: true` for a zero-tolerance monitor); for an aggregate monitor supply `{ n, sum, complete }` with `sum` an exact decimal string |
+| `realization_count_mismatch` | readiness issue (exit 2) | gate | in a 1.8 module, the `n` of a promotion monitor of a realized requirement differs from the Holdout count of its Realization (with `among`: is above it); an `aggregate_bound` requirement has no binding (RFC 0013 §2.7) | report the monitor over exactly the Holdout examples the Realization counts, or update the Realization's `examples.holdout` and `evaluation_set.version` |
 | `runtime_report_conservation` | error | platform | a window report breaks count conservation, or does not match its contract, the window grid or the sampling commitment | fix the producer of the report; the error repeats no input |
 
 ### Exit codes of the 1.3 tools
@@ -1314,6 +1315,44 @@ Reactive constructs require quoted `tvl_version` "1.4" or later ("1.5" is also a
 | `tvl-compose` | composed | any composition error or unreadable input |
 | `tvl-compile-runtime` | both files written, or token-map template printed (warnings allowed) | any error |
 | `tvl-ci-gate module incumbent candidate` | `Promote` | `Reject`, `NoDecision`, `Error` (an undefined check such as `zero_trials`), not ready, or any error |
+
+## TVL 1.8 diagnostics (RFC 0013)
+
+These diagnostics belong to [RFC 0013](../../formalization/rfc-0013-requirements-and-realizations.md). They apply only to a
+module that declares `tvl_version: "1.8"`, and `lint` reports them. A Realization is the `realizations` entry that states what
+implements one requirement and the examples that test it. Every row that carries a requirement also carries the
+`requirement` name and a `missing_part` list over `implementation`, `checker` and `examples`. Rows marked E/I (error, or `info` when non-blocking) are errors
+when the requirement has `blocks_promotion` true (the default) and `info` findings when it is false (`tvl-validate` refuses on warnings, so a non-blocking finding is reported as `info`, not refused). `tvl-lint --realizations
+<module>` prints the same rows as a report and exits 1 when a blocking requirement is not realized.
+
+| Code | Severity | Condition |
+|---|---|---|
+| `requirement_not_realized` | E/I | a requirement with a promotion monitor has no Realization, or its Realization is stale or has no `status` (the `missing_part` list is empty for a stale one) |
+| `realization_missing_implementation` | E/I | `implementation` is absent, empty or has no valid reference |
+| `realization_missing_checker` | error | `checker` is absent on a checker-based requirement |
+| `realization_checker_mismatch` | error | `checker` differs from the checker of the requirement's `violation` predicate, or is present where the predicate decides each example |
+| `realization_too_few_examples` | E/I | the Holdout count is below the minimum of the evidence rule (RFC 0013 §2.6); the diagnostic carries `partition`, `have`, `minimum` and the monitor that sets the minimum |
+| `realization_minimum_not_computable` | error | the exact minimum of the evidence rule cannot be decided within the work limit; no number is guessed |
+| `realization_no_tuning_examples` | E/I | the tuning count is 0 or absent |
+| `realization_holdout_not_declared` | E/I | a requirement with a promotion monitor in a 1.8 module and no `evaluation_set.holdout` |
+| `realization_min_samples_required` | E/I | a `zero_tolerance` promotion monitor has no explicit `decision.min_samples` |
+| `checker_not_realized` | error | a checker of a `violation` predicate of a requirement with a promotion monitor is named by no confirmed Realization (a checker only in `among` is outside this rule) |
+| `realization_unknown_requirement` | error | `requirement` names no `requirements` entry |
+| `realization_duplicate` | error | two Realizations name one requirement |
+| `realization_duplicate_name` | error | two Realizations share a `name` |
+| `realization_unknown_variable` | error | an implementation `variable` resolves to no `tvars` or `cvars` name |
+| `realization_invalid_code_ident` | error | an implementation `code` value is not a dotted identifier of at most 128 characters |
+| `realization_invalid_checker` | error | `checker` is neither a catalogue id nor `customer:<identifier>` |
+| `realization_examples_exceed_partition` | error | a Realization's tuning or Holdout count is above its partition total (checked only when the total is present) |
+| `realization_unexpected_examples` | error | `examples` or `checker` on an `aggregate_bound` requirement |
+| `evaluation_set_dataset_not_identifier` | error | `evaluation_set.dataset` or `evaluation_set.holdout.dataset` does not match `^[A-Za-z0-9._:/@+-]{1,256}$` |
+| `runtime_zero_tolerance_checker_source` | error | a monitor of a checker-based `zero_tolerance` requirement has an evidence source other than `evaluation_set` or `customer_side` |
+| `holdout_not_sealed` | warning | a promotion monitor exists and `evaluation_set.holdout.sealed` is not `true` |
+| `declared_version_below_constructs` (reused) | error | a 1.8 construct (`realizations`, `blocks_promotion`, the `evaluation_set` keys `version`, `examples` and `holdout`, a checker `zero_tolerance` violation, a promotion `aggregate_bound` monitor, the `latency_ms` aggregate metric) in a module that declares 1.3, 1.4, 1.5 or 1.7 |
+| `runtime_version_required` (reused) | a 1.8 construct in a module with no `tvl_version` |
+| `runtime_invalid_profile`, `runtime_unknown_kind`, `runtime_name_collision` (reused) | a malformed Realization (an implementation entry with both or neither of `variable` and `code`, a non-boolean `blocks_promotion`, bad counts), an unknown `status`, or a Realization name that equals a tvar, cvar, policy or composite name |
+
+The gate readiness issue `realization_count_mismatch` (RFC 0013 §2.7) is evaluated at the gate and is not a lint; it is listed under [Measurement and reports](#measurement-and-reports). `tvl-ci-gate` refuses a module in which a blocking requirement is not realized with the lint's own code, before it evaluates anything. A non-blocking requirement (`blocks_promotion: false`) is evaluated and reported but left out of the promotion join.
 
 ## TVL 1.7 diagnostics (DRAFT)
 

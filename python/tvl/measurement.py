@@ -46,6 +46,14 @@ def normalize_measurement_bundle(measurement: dict[str, Any]) -> tuple[dict[str,
         for m_name, m_data in measurement["monitor_outcomes"].items():
             if not isinstance(m_data, dict):
                 continue
+            if "sum" in m_data:
+                # RFC 0013 2.2(2): a promotion aggregate outcome is {n, sum, complete}; no counts.
+                aggregate_entry: dict[str, Any] = {"n": int(m_data["n"]) if m_data.get("n") is not None else 0}
+                aggregate_entry["sum"] = m_data["sum"]
+                if isinstance(m_data.get("complete"), bool):
+                    aggregate_entry["complete"] = m_data["complete"]
+                norm_monitors[m_name] = aggregate_entry
+                continue
             entry: dict[str, Any] = {
                 "n": int(m_data.get("n", 0)) if m_data.get("n") is not None else 0,
                 "k": int(m_data.get("k", 0)) if m_data.get("k") is not None else 0,
@@ -314,6 +322,7 @@ def _evaluate_promotion_readiness(
     issues.extend(_objective_evidence_issues(module, objective_values))
     issues.extend(_chance_count_issues(module, chance_outcomes))
     issues.extend(_monitor_count_issues(module, measurement, role=role))
+    issues.extend(_realization_count_issues(module, measurement, role=role))
     return issues
 
 
@@ -496,6 +505,7 @@ def _monitor_count_issues(
     issues: list[dict[str, Any]] = []
     if role == "candidate":
         monitor_outcomes = measurement.get("monitor_outcomes") or {}
+        kinds = _requirement_kinds(module)
         for mon in module.get("monitors") or []:
             if not isinstance(mon, dict) or mon.get("phase") != "promotion":
                 continue
@@ -503,6 +513,26 @@ def _monitor_count_issues(
             if not isinstance(m_name, str):
                 continue
             m_data = monitor_outcomes.get(m_name)
+            if kinds.get(mon.get("requirement")) == "aggregate_bound":
+                # RFC 0013 2.2(2): the outcome of a promotion aggregate monitor is {n, sum, complete}.
+                if not (
+                    isinstance(m_data, dict)
+                    and type(m_data.get("n")) is int and m_data["n"] >= 0
+                    and isinstance(m_data.get("sum"), str)
+                    and type(m_data.get("complete")) is bool
+                    and "k" not in m_data
+                ):
+                    issues.append(
+                        {
+                            "monitor": m_name,
+                            "code": "missing_monitor_counts",
+                            "message": (
+                                f"Promotion gate requires candidate monitor_outcomes.{m_name} "
+                                "with n, sum and complete (aggregate_bound)."
+                            ),
+                        }
+                    )
+                continue
             if (
                 not isinstance(m_data, dict)
                 or m_data.get("n") is None
@@ -522,6 +552,65 @@ def _monitor_count_issues(
                     }
                 )
 
+    return issues
+
+
+def _requirement_kinds(module: dict[str, Any]) -> dict[Any, Any]:
+    return {
+        r.get("name"): r.get("kind")
+        for r in (module.get("requirements") or [])
+        if isinstance(r, dict)
+    }
+
+
+def _realization_count_issues(
+    module: dict[str, Any],
+    measurement: dict[str, Any],
+    *,
+    role: str,
+) -> list[dict[str, Any]]:
+    """RFC 0013 2.7 bundle binding: ``n`` of a promotion monitor against the Realization's Holdout count.
+
+    Only a realized requirement of a 1.8 module is bound. Without ``among``, ``n`` must equal the
+    count; with ``among`` the filter can only remove examples, so ``n`` is at most the count. A
+    metered (aggregate_bound) requirement has no count and no binding. A monitor with no usable
+    ``n`` is reported by ``missing_monitor_counts`` instead.
+    """
+    if role != "candidate" or module.get("tvl_version") != "1.8":
+        return []
+    from .realizations import realized_holdout_counts
+
+    counts = realized_holdout_counts(module)
+    if not counts:
+        return []
+    by_req = {r.get("name"): r for r in (module.get("requirements") or []) if isinstance(r, dict)}
+    monitor_outcomes = measurement.get("monitor_outcomes") or {}
+    issues: list[dict[str, Any]] = []
+    for mon in module.get("monitors") or []:
+        if not isinstance(mon, dict) or mon.get("phase") != "promotion":
+            continue
+        m_name, req_name = mon.get("name"), mon.get("requirement")
+        if not isinstance(m_name, str) or req_name not in counts:
+            continue
+        m_data = monitor_outcomes.get(m_name)
+        n = m_data.get("n") if isinstance(m_data, dict) else None
+        if type(n) is not int:
+            continue
+        expected = counts[req_name]
+        has_among = "among" in (by_req.get(req_name) or {})
+        if (n > expected) if has_among else (n != expected):
+            relation = "at most" if has_among else "equal to"
+            issues.append(
+                {
+                    "monitor": m_name,
+                    "requirement": req_name,
+                    "code": "realization_count_mismatch",
+                    "message": (
+                        f"Promotion gate requires candidate monitor_outcomes.{m_name}.n ({n}) to be "
+                        f"{relation} the Holdout count of the Realization ({expected})."
+                    ),
+                }
+            )
     return issues
 
 

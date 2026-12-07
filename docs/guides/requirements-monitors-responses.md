@@ -1368,3 +1368,12 @@ partial sum exceeds the limit; a complete empty window is also UNKNOWN. Finalize
 plus grace, using exact arithmetic and no rounded mean. Neither construct adds a response action
 or statistical confidence. See the [language reference](../reference/language.md#tvl-15-persistence-and-census-aggregates)
 for domains, restrictions, projection and diagnostics. Both require `tvl_version: "1.5"`.
+
+## Requirements and Realizations (TVL 1.8)
+
+From TVL 1.8 a requirement with a promotion monitor can be paired with a Realization: the part of the agent meant to make it
+hold, the number of evaluation-set examples that test it, and the checker that decides each one. A module whose blocking
+requirement is not realized, or has too few Holdout examples for its monitor to ever answer `MET`, does not validate. See
+[TVL 1.8: Requirements and Realizations](../reference/language.md#tvl-18-requirements-and-realizations) for the three
+requirement extensions (a checker for `zero_tolerance`, `aggregate_bound` at promotion, `blocks_promotion`), the evidence
+rule and `tvl-lint --realizations`.

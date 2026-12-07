@@ -10,7 +10,7 @@ If you are new to TVL, start with the example below and read it top to bottom on
 sections.
 
 !!! note "Language version"
-    This reference describes the core constructs of TVL, which is currently at version **1.5**. TVL 1.1 added calibrated variables (`cvars`), operational `policies`, and `promotion_policy.require_calibration` (RFC 0001); TVL 1.2 added `composites` (RFC 0002); TVL 1.3 added runtime `requirements`, `monitors`, `responses` and `tvl_pack` (RFC 0003, described below); TVL 1.4 added reactive outcome notifications, undecided-run notifications and notification guards (RFC 0004, described below; accepted 2026-10-21); TVL 1.5 added breach persistence and census aggregates (RFC 0005, described below; accepted 2026-10-23). All are conservative extensions, so a module that uses none of them (nor ownership `scope` for TVARs, the tuned variables declared under `tvars`, also added in 1.1) is also a valid 1.0 module. The RFCs live in `formalization/`, and diagnostic codes are listed in the [error code catalog](https://github.com/Traigent/tvl/blob/main/docs/reference/error-codes.md), which states which tools it covers.
+    This reference describes the core constructs of TVL, which is currently at version **1.8**. TVL 1.1 added calibrated variables (`cvars`), operational `policies`, and `promotion_policy.require_calibration` (RFC 0001); TVL 1.2 added `composites` (RFC 0002); TVL 1.3 added runtime `requirements`, `monitors`, `responses` and `tvl_pack` (RFC 0003, described below); TVL 1.4 added reactive outcome notifications, undecided-run notifications and notification guards (RFC 0004, described below; accepted 2026-10-21); TVL 1.5 added breach persistence and census aggregates (RFC 0005, described below; accepted 2026-10-23); TVL 1.8 added Requirements and Realizations (RFC 0013, described [below](#tvl-18-requirements-and-realizations); accepted 2026-12-07). All are conservative extensions, so a module that uses none of them (nor ownership `scope` for TVARs, the tuned variables declared under `tvars`, also added in 1.1) is also a valid 1.0 module. The RFCs live in `formalization/`, and diagnostic codes are listed in the [error code catalog](https://github.com/Traigent/tvl/blob/main/docs/reference/error-codes.md), which states which tools it covers.
 
 ## A Small RAG Agent
 
@@ -207,6 +207,7 @@ Key fields:
 
 *   `dataset`: required canonical identifier or URI for the evaluation corpus
 *   `seed`: optional integer seed for reproducible sampling, ordering, or stochastic execution
+*   `version`, `examples`, `holdout` (`dataset`, `seed`, `digest`, `examples`, `sealed`): TVL 1.8 keys that declare the Holdout and count the examples in each partition; see [TVL 1.8: Requirements and Realizations](#tvl-18-requirements-and-realizations). In a 1.8 module `dataset` must be an identifier or URI with no whitespace
 
 Example:
 
@@ -724,6 +725,7 @@ Construct version compatibility (runtime version lint checks feature presence):
 | Only TVL 1.3 runtime constructs, or a pack without later features | 1.3 | `"1.3"`, `"1.4"`, `"1.5"` |
 | RFC 0004 reactive outcomes or guards | 1.4 | `"1.4"`, `"1.5"` |
 | RFC 0005 persistence or census aggregates | 1.5 | `"1.5"` |
+| RFC 0013 `realizations`, `blocks_promotion`, `holdout` and example counts, a checker `zero_tolerance` violation, a promotion-phase `aggregate_bound` monitor, the `latency_ms` metric | 1.8 | `"1.8"` (older versions: `declared_version_below_constructs`) |
 | DRAFT RFC 0011 Part A / RFC 0012: external or schedule triggers, `admit`, `protects`, `closure_scope` | 1.7 | `"1.7"` (not yet in a released version; `tvl-compile-runtime` refuses them with `unsupported_construct`) |
 
 These are document declarations, not compiled wire-contract versions. For modules without runtime blocks, this lint does not enforce `tvl_version` or the older extension minima; that absence of a diagnostic does not change the versions in which constructs were introduced.
@@ -775,7 +777,7 @@ Common keys: `name` (required, `ident`), `kind` (required), `unit` (required). T
 | `kind` | `unit` | Keys | Meaning |
 |---|---|---|---|
 | `rate_bound` | `trace` or `invocation` | `violation` (required, any predicate), `max_rate` (required, `prob_open`), `among` (optional predicate) | at most `max_rate` of the units in scope may violate |
-| `zero_tolerance` | `trace` or `invocation` | `violation` (required, an *exact* predicate), `among` (optional predicate) | no unit in scope may violate |
+| `zero_tolerance` | `trace` or `invocation` | `violation` (required, an *exact* predicate; from 1.8 also a checker predicate), `among` (optional predicate) | no unit in scope may violate |
 | `recovery_time` | `episode` | `of` (required: a runtime monitor that has an episode), `within_hours` (required) | after a breach the requirement must be met again within `within_hours` of window time |
 | `evidence_liveness` | `window` | `of` (required: a runtime window monitor, primary or burn; see the monitor roles under [`monitors`](#monitors)), `max_stale_windows` (required) | the monitor must keep producing usable evidence |
 
@@ -884,7 +886,7 @@ boolean).
 | Requirement kind | Evidence source | Phase | Method |
 |---|---|---|---|
 | `rate_bound` | `backend_trace_metadata` (with `backend_v1`), `customer_side`, `evaluation_set` | `runtime` with `backend_trace_metadata` or `customer_side`; `promotion` with `evaluation_set`, which is promotion-only | `clopper_pearson_exact_v1` (only with `backend_v1`), `clopper_pearson_rational_v2` |
-| `zero_tolerance` | `customer_side`, `evaluation_set` | `runtime` with `customer_side`; `promotion` with `evaluation_set`, which is promotion-only | `exact_count_v1` |
+| `zero_tolerance` | `customer_side`, `evaluation_set` (a checker predicate as `violation` only in 1.8) | `runtime` with `customer_side`; `promotion` with `evaluation_set`, which is promotion-only | `exact_count_v1` |
 | `recovery_time` | `episodes` | `runtime` | `exact_count_v1` |
 | `evidence_liveness` | `windows` | `runtime` | `exact_count_v1` |
 
@@ -1119,7 +1121,10 @@ That attestation means the evaluation set was fully covered; counts alone do not
 results with the legacy result, `Reject` before `NoDecision` before `Promote`. A `rate_bound` promotion monitor
 uses standard exact binomial tests; at matched confidence its `MET` test corresponds to a chance-constraint pass
 (subject to floating-point ties in the legacy bound). A chance constraint rejects inconclusive evidence; a monitor
-maps it to `NoDecision`. Legacy modules keep their previous gate behaviour.
+maps it to `NoDecision`. Legacy modules keep their previous gate behaviour. From TVL 1.8 the gate also evaluates a promotion
+`aggregate_bound` monitor from `{n, sum, complete}`, leaves monitors of a `blocks_promotion: false` requirement out of the join, and
+checks each `n` against the Realization's Holdout count (`realization_count_mismatch`); see
+[TVL 1.8](#tvl-18-requirements-and-realizations).
 
 ### Companion documents
 
@@ -1240,11 +1245,11 @@ are nonnegative and mean-score bounds at most 1. Score sums may exceed 1; equali
 
 An aggregate monitor is a customer-side runtime primary with required window and episode,
 omitted sampling (census), and `decision: {method: exact_aggregate_v1}` only.
-`backend_v1`, promotion, burn factors, statistical decision fields, `min_samples`,
+`backend_v1`, promotion (below 1.8; see [TVL 1.8](#tvl-18-requirements-and-realizations)), burn factors, statistical decision fields, `min_samples`,
 `max_unresolved_fraction`, `single_producer` and `limits` are forbidden.
 It emits existing episode events, no `unit_violation`, and supports no local guard.
-Existing response restrictions apply; there is no aggregate promotion monitor to authorize
-`deploy: if_promoted` for the same requirement.
+Existing response restrictions apply; below 1.8 there is no aggregate promotion monitor to authorize
+`deploy: if_promoted` for the same requirement. A 1.8 module may declare one (see [TVL 1.8](#tvl-18-requirements-and-realizations)), and it authorizes it.
 
 Use existing attribution and start-time placement. Identical unit replays count once;
 compare values after exact decimal parsing, so `"1"` and `"1.0"` are equal replays.
@@ -1296,3 +1301,358 @@ Individual values, identifiers, scorer code and customer content remain local. S
 be sensitive; no anonymization or observability privacy guarantee is made.
 Existing 1.4 meanings, diagnostics and fixed-toolchain artifact bytes are preserved when neither
 addition is used. These compatibility statements were accepted with RFC 0005 on 2026-10-23.
+
+## TVL 1.8: Requirements and Realizations
+
+[RFC 0013](../../formalization/rfc-0013-requirements-and-realizations.md) was accepted on 2026-12-07 as TVL 1.8.0.
+Everything here requires `tvl_version: "1.8"`. A module that declares an older version keeps its meaning, its diagnostics
+and its gate decisions; declaring 1.8 is the opt-in to the realized rule below. The formal definitions are in
+[formal semantics §12.7](../../formalization/tvl-formal-semantics.md) (Definition "Realized" and the minimum-k lemma).
+
+### Requirement, Realization and the three parts
+
+A **Requirement** is a limit on an Evaluator check or on a Metric: an entry of `requirements`. A **Realization** is its own
+entry in the new root section `realizations`. It says what makes one Requirement hold and be tested. It has three parts:
+
+| Part | What it is |
+|---|---|
+| implementation component | what in the agent is meant to make the limit hold: one or more Variables (a `tvars` or `cvars` name) or code identifiers |
+| testing component | how many examples of the Evaluation set test it, counted per partition: **tuning** and **Holdout** (the gate set) |
+| checker | the Evaluator check that decides each example; for a Requirement on a Metric, the metered Metric |
+
+Which parts apply depends on the limit form, so that no part is silently absent:
+
+| Requirement | Implementation | Testing component | Checker |
+|---|---|---|---|
+| checker-based `rate_bound` or `zero_tolerance` | required | required | the checker of the `violation` predicate |
+| `zero_tolerance` with an exact pattern; `rate_bound` with a `metric` predicate | required | required | not applicable: the predicate decides each example (the report prints `predicate`) |
+| `aggregate_bound` | required | none: every unit of the gate set is metered | the Metric `aggregate.metric` of the requirement (the report prints the metric name) |
+| no promotion-phase monitor (`recovery_time`, `evidence_liveness`, runtime-only monitors) | no Realization required | none | none |
+
+There is exactly one Realization per Requirement that needs one.
+
+### The three requirement extensions
+
+**A checker for `zero_tolerance`.** `violation` may be a checker predicate when every monitor of the requirement has
+`evidence.source` `evaluation_set` or `customer_side`. This states "no example may fail checker C". The gate rows are the
+existing ones (see the release gate under [Verdicts, states and reasons](#verdicts-states-and-reasons)): unresolved or
+unplaceable units are `UNKNOWN(engine_required)`; then incomplete evidence is `UNKNOWN(incomplete)`; one violation is
+`BREACHED`; fewer than `min_samples` units is `UNKNOWN(insufficient)`; otherwise `MET`. Below 1.8 a checker under
+`zero_tolerance` stays `runtime_zero_tolerance_inexact`; another evidence source is `runtime_zero_tolerance_checker_source`.
+
+```yaml
+requirements:
+  - name: no_unsafe_answer
+    kind: zero_tolerance
+    unit: invocation
+    violation: { checker: "customer:M4", label_in: [failed] }
+```
+
+**`aggregate_bound` at promotion.** An `aggregate_bound` requirement may have a monitor with `phase: promotion`,
+`evidence: {source: evaluation_set}` and `decision: {method: exact_aggregate_v1}`. It judges the gate set (the Holdout when
+one is declared). The Metric registry gains `latency_ms` beside `cost_usd` and `score`. The candidate bundle carries the
+outcome as `monitor_outcomes.<monitor>: {n, sum, complete}`, where `sum` is an exact decimal string. `complete` not true is
+`UNKNOWN(incomplete)`; a complete outcome with `n` = 0 is `UNKNOWN(insufficient)`. Otherwise `op: sum` compares `sum` with
+the bound and `op: mean` compares `sum` with the bound times `n`, in exact rational arithmetic with no division. A `sum` whose
+encoding is malformed or longer than the numeric limit is `UNKNOWN(aggregate_precision_limit)`, not a conversion error.
+A meeting aggregate is `MET`, otherwise `BREACHED`. Below 1.8 there is no promotion aggregate monitor.
+
+```yaml
+requirements:
+  - name: mean_cost
+    kind: aggregate_bound
+    unit: invocation
+    aggregate: { op: mean, metric: cost_usd, source_digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    bound: { lte: 0.05 }
+monitors:
+  - name: mean_cost_gate
+    requirement: mean_cost
+    phase: promotion
+    evidence: { source: evaluation_set }
+    decision: { method: exact_aggregate_v1 }
+```
+
+**`blocks_promotion`.** An optional boolean on every requirement, default `true`. When `false`, the promotion monitors of the
+requirement are evaluated and reported, and are left out of the promotion join: a `BREACHED` non-blocking
+monitor does not turn `Promote` into `Reject`. `tvl-ci-gate` still shows its verdict, marks it `blocks_promotion: false` in the
+evidence, and lists it under `summary.non_blocking_not_met`. Runtime monitors are unaffected.
+
+```yaml
+requirements:
+  - name: tone_check
+    kind: rate_bound
+    unit: invocation
+    violation: { checker: "customer:M7", label_in: [failed] }
+    max_rate: 0.20
+    blocks_promotion: false
+```
+
+The kind of a Requirement in the concept is not a new field; the limit form decides:
+
+| Concept | Limit form |
+|---|---|
+| accuracy "at least x" | `rate_bound`, checker `violation`, `max_rate = 1 - x` |
+| safety "no failed check" | `zero_tolerance`, checker `violation` |
+| safety "at most x % fail" | `rate_bound` |
+| cost or latency "at most x" | `aggregate_bound` with `bound.lte` |
+
+"Exactly x" for x below 1, and "at most x" on an accuracy check, have no one-sided gate row and are not statable.
+
+### Evaluation set keys
+
+| Key | Type | Meaning |
+|---|---|---|
+| `dataset` | identifier or URI | the tuning set; in a 1.8 module it must match `^[A-Za-z0-9._:/@+-]{1,256}$` (`evaluation_set_dataset_not_identifier`) |
+| `version` | integer >= 0 | the Evaluation set version at which the counts were taken |
+| `examples` | integer >= 0 | number of tuning examples |
+| `holdout.dataset` | identifier or URI | the gate set, same pattern |
+| `holdout.seed`, `holdout.digest` | integer; `sha256:<64 hex>` | optional reproducibility fields |
+| `holdout.examples` | integer >= 0 | number of Holdout examples |
+| `holdout.sealed` | boolean, default `false` | the Holdout was fixed before any search and no search observation came from it; a promotion monitor with `sealed` not `true` is the warning `holdout_not_sealed` |
+
+Example identifiers never appear in a module: only counts, so customer-chosen names stay out. An example may be tagged for more
+than one requirement, so per-requirement counts can add up to more than the partition total. See also
+[Evaluation Set](#evaluation-set).
+
+### The `realizations` section
+
+```yaml
+realizations:
+  - name: R4_realization          # runtime identifier; its own namespace
+    requirement: R4               # a requirements entry; at most one Realization per requirement
+    status: confirmed             # confirmed | stale
+    implementation:
+      - variable: prompt_variant  # must name a tvars or cvars entry
+      - code: agent.redact_secrets  # dotted identifier, at most 128 characters, opaque to TVL
+    checker: "customer:M4"        # must equal the checker of the requirement's violation predicate
+    examples: { tuning: 22, holdout: 12 }
+```
+
+| Field | Type | Rules |
+|---|---|---|
+| `name` | `ident` | required; a duplicate is `realization_duplicate_name`; equal to a tvar, cvar, policy or composite name is `runtime_name_collision` |
+| `requirement` | `ident` | required; must name a requirement (`realization_unknown_requirement`); a second Realization for it is `realization_duplicate` |
+| `status` | `confirmed` or `stale` | absent is read as `stale`; a stale Realization does not count; the authoring tool sets it, TVL does not detect staleness |
+| `implementation` | list | each entry has exactly one of `variable` (must resolve: `realization_unknown_variable`) or `code` (`realization_invalid_code_ident`) |
+| `checker` | catalogue id or `customer:<ident>` | `realization_invalid_checker` otherwise; absent on a checker-based requirement is `realization_missing_checker`; unequal is `realization_checker_mismatch`; for an `aggregate_bound` requirement it must be absent |
+| `examples` | `{tuning, holdout}` | non-negative integers; absent is read as 0; above the partition total is `realization_examples_exceed_partition`; absent on an `aggregate_bound` requirement |
+
+A TVL file carries identifiers, counts and enums only, never prompt text, example text or free-text names.
+
+### When a Requirement is realized
+
+A Requirement with at least one promotion-phase monitor, in a 1.8 module, is **realized** when all of these hold:
+
+*   exactly one Realization names it and its `status` is `confirmed`;
+*   `evaluation_set.holdout` is declared (`realization_holdout_not_declared`);
+*   it has at least one valid implementation reference (`realization_missing_implementation`);
+*   its checker is present and equal to the checker of the `violation` predicate, where a checker applies;
+*   unless it is an `aggregate_bound` requirement: at least one tuning example (`realization_no_tuning_examples`) and a Holdout
+    count of at least the minimum of the evidence rule below (`realization_too_few_examples`);
+*   a `zero_tolerance` promotion monitor declares `decision.min_samples` (`realization_min_samples_required`).
+
+Otherwise the requirement is `requirement_not_realized`, naming the missing parts from the closed set `implementation`,
+`checker`, `examples`. These are errors when the requirement blocks promotion and `info` findings (reported, not refused) when `blocks_promotion` is `false`,
+except the three checker findings (`realization_missing_checker`, `realization_checker_mismatch`, `checker_not_realized`),
+which are always errors because the limit would be judged on the wrong check. Every checker of a `violation` predicate of a
+requirement with a promotion monitor must be named by some confirmed Realization (`checker_not_realized`); a checker used only
+in `among` selects the population and is not counted. A module in which a blocking requirement is not realized does not
+validate, and `tvl-ci-gate` refuses it with the lint's code before it evaluates anything. A Realization for a requirement
+without a promotion monitor gets the reference checks only. The full list is in the
+[error code catalog](https://github.com/Traigent/tvl/blob/main/docs/reference/error-codes.md#tvl-18-diagnostics-rfc-0013).
+
+### The evidence rule, in plain language
+
+How many examples do you need before the check can say "the limit holds"? If a limit says "at most 10 % of answers may fail"
+and you tested 5 answers and none failed, that is encouraging but it proves little: five good answers in a row still happen about one time
+in six when the true failure rate is 30 %. The gate asks for a stated confidence, say 95 %, and a limit holds at that confidence only when the
+observed failures would be unlikely if the true rate were at the limit. With too few examples this is impossible even when
+every example passes. So TVL computes the smallest number of Holdout examples that can still reach MET with zero failures, and
+refuses a module whose Holdout count is below it. To need fewer examples, declare a lower `confidence`, in the open.
+
+For a `rate_bound` promotion monitor under `clopper_pearson_rational_v2`, with limit `max_rate` and confidence c, MET needs no
+more failures than the exact binomial test allows. The best case is no failure, which is reachable exactly when
+n >= max(n\*, `min_samples`), where n\* is the smallest n with (1 - `max_rate`)^n <= 1 - c, computed in exact rational
+arithmetic. The comparison is not strict, as in the gate. The minimum is:
+
+| Required pass rate (`max_rate`) | c = 0.95 | c = 0.90 | c = 0.80 |
+|---|---|---|---|
+| 0.80 (`max_rate` 0.20) | 14 | 11 | 8 |
+| 0.90 (`max_rate` 0.10) | 29 | 22 | 16 |
+| 0.95 (`max_rate` 0.05) | 59 | 45 | 32 |
+
+A requirement with several promotion monitors needs the maximum of their minimums, and the diagnostic names the monitor that
+sets it.
+
+**Zero tolerance.** There is no statistical minimum: the gate counts exactly (rows 1 to 5). The monitor must declare
+`decision.min_samples`, and that value is the minimum. The report also says what k clean examples support, as a reporting
+convention at confidence 0.95: a failure rate of at most 1 - 0.05^(1/k). With k = 8 clean examples that is 31 %, with
+k = 12 it is 22 %, with k = 22 it is 13 %. A small `min_samples` is allowed; the report shows what it buys.
+
+**Aggregate bound.** No example minimum: every unit is metered, and only completeness matters.
+
+**Tuning.** Only "at least one tagged example".
+
+### Results at promotion
+
+The static state of a requirement (`realized`, `not_realized`, `too_few_examples`) is separate from its result at promotion,
+which comes from the gate:
+
+| Result at promotion | When | Gate verdict |
+|---|---|---|
+| `met` | the promotion monitor answers `MET` | `MET` |
+| `not met` | the promotion monitor answers `BREACHED` | `BREACHED` |
+| `too few examples` | the Holdout count is below the minimum, or the monitor answers `UNKNOWN(insufficient)` | `UNKNOWN(insufficient)` |
+| `NoDecision` with its reason | any other `UNKNOWN`: `incomplete`, `inconclusive`, `engine_required`, `aggregate_precision_limit` | `UNKNOWN(reason)`; the reason is not renamed |
+
+A requirement in state `too_few_examples` can never be `met`: its result is `too few examples`, or `not met` if the monitor
+breaches. "Too few examples" is not "not met": it is the static twin of the gate's `UNKNOWN(insufficient)`. The join is
+unchanged: `Reject` before `NoDecision` before `Promote`, except that monitors of a requirement with `blocks_promotion: false`
+are reported and left out.
+
+**Bundle binding.** For a realized requirement the gate also checks the `n` that a promotion monitor reports against the
+Holdout count of its Realization. Without `among`, `n` must equal the count; with `among`, the filter can only remove
+examples, so `n` must be at most the count. Otherwise the candidate bundle is not promotion-ready with the readiness issue
+`realization_count_mismatch` (same exit behaviour as `missing_monitor_counts`), so a stale count cannot pass. A metered
+`aggregate_bound` requirement has no count and no binding. With `among`, `n` may fall below the minimum while the count does
+not: `n` below `min_samples` is `UNKNOWN(insufficient)`; between `min_samples` and n\* with no failure it is
+`UNKNOWN(inconclusive)`. Neither can promote.
+
+### The report command
+
+`tvl-lint --realizations <module>` prints one row per requirement, then the diagnostics and notes, and exits non-zero when a
+blocking requirement is not `realized`. It reads the module file alone. A requirement without a promotion-phase monitor is
+listed with state `-`.
+
+```text
+requirement  limit_form       blocks  realization     impl  checker      tuning  holdout  minimum  state             missing_part
+R1           rate_bound       true    R1_realization  2     customer:M1  40      14       29       too_few_examples  examples
+R4           zero_tolerance   true    R4_realization  2     customer:M4  22      12       12       realized          -
+R6           aggregate_bound  true    R6_realization  1     cost_usd     -       -        -        realized          -
+
+error  realization_too_few_examples  requirement=R1 partition=holdout have=14 minimum=29 missing_part=examples
+note   R4: 12 clean holdout examples support a failure rate of at most 22 % at confidence 0.95
+exit status: 1
+```
+
+The `checker` column holds the checker id, `predicate` when the predicate itself decides each example, or the Metric name for
+an `aggregate_bound` requirement.
+
+### Worked example
+
+Three requirements and three Realizations (file `spec/examples/realizations-1.8/01-release-requirements.tvl.yml`). Ids are
+neutral. R1 is an accuracy limit: at most 10 % of examples may fail checker M1, at confidence 0.95. R4 is a safety limit: no
+example may fail checker M4, and its monitor declares `min_samples: 12`. R6 is a cost limit judged at promotion on the Holdout.
+
+```yaml
+tvl:
+  module: examples.realizations.release_requirements
+tvl_version: "1.8"
+environment:
+  snapshot_id: "2026-12-01T00:00:00Z"
+evaluation_set:
+  dataset: release_requirements_tuning
+  version: 3
+  examples: 50
+  holdout:
+    dataset: release_requirements_holdout
+    digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    examples: 26
+    sealed: true
+tvars:
+  - name: prompt_variant
+    type: enum[str]
+    domain: [v1, v2, v3]
+  - name: temperature
+    type: enum[float]
+    domain: [0.0, 0.3, 0.7]
+  - name: max_output_tokens
+    type: enum[int]
+    domain: [256, 512, 1024]
+objectives:
+  - name: quality
+    direction: maximize
+promotion_policy:
+  dominance: epsilon_pareto
+  alpha: 0.05
+  min_effect:
+    quality: 0.02
+
+requirements:
+  - name: R1                       # accuracy: at most 10 % of examples fail checker M1
+    kind: rate_bound
+    unit: invocation
+    violation: { checker: "customer:M1", label_in: [failed] }
+    max_rate: 0.10
+  - name: R4                       # safety: no example fails checker M4
+    kind: zero_tolerance
+    unit: invocation
+    violation: { checker: "customer:M4", label_in: [failed] }
+  - name: R6                       # cost: mean cost per invocation at most 0.05
+    kind: aggregate_bound
+    unit: invocation
+    aggregate:
+      op: mean
+      metric: cost_usd
+      source_digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    bound: { lte: 0.05 }
+
+monitors:
+  - name: R1_gate
+    requirement: R1
+    phase: promotion
+    evidence: { source: evaluation_set }
+    decision:
+      method: clopper_pearson_rational_v2
+      confidence: 0.95
+      false_alarm_budget: 0.05
+  - name: R4_gate
+    requirement: R4
+    phase: promotion
+    evidence: { source: evaluation_set }
+    decision: { method: exact_count_v1, min_samples: 12 }
+  - name: R6_gate
+    requirement: R6
+    phase: promotion
+    evidence: { source: evaluation_set }
+    decision: { method: exact_aggregate_v1 }
+
+realizations:
+  - name: R1_realization
+    requirement: R1
+    status: confirmed
+    implementation:
+      - variable: prompt_variant
+      - variable: temperature
+    checker: "customer:M1"
+    examples: { tuning: 40, holdout: 14 }
+  - name: R4_realization
+    requirement: R4
+    status: confirmed
+    implementation:
+      - variable: prompt_variant
+      - code: agent.redact_secrets
+    checker: "customer:M4"
+    examples: { tuning: 22, holdout: 12 }
+  - name: R6_realization
+    requirement: R6
+    status: confirmed
+    implementation:
+      - variable: max_output_tokens
+```
+
+R1 needs 29 Holdout examples (table above) and has 14, so it is `too_few_examples`, and the module does not validate. Its
+monitor could never answer MET, even with no failures. R4 meets its declared `min_samples`. R6 needs only its implementation
+component. The exit status is 1 because R1 blocks promotion and is not `realized`. Setting `blocks_promotion: false` on R1
+turns the error into an `info` finding and leaves R1 out of the join. The file `02-release-requirements-realized.tvl.yml` is the same
+module with 29 Holdout examples for R1 (all requirements realized), and `03-release-gate-on-eval-set.tvl.yml` is the 1.8 twin
+of the 1.3 release-gate example.
+
+### What TVL does not check
+
+That the named code identifier exists or does what is claimed; that the checker is accurate; that tagged examples really
+exercise the requirement; that the Holdout was never seen. These are claims of whoever confirms the Realization. TVL also cannot
+tell an opaque identifier from a descriptive one: the patterns bound the shape of every new string (no whitespace, no free text),
+not its meaning, so keeping dataset URIs, checker ids and code identifiers opaque is an obligation of the author and of the
+authoring tool. The realized rules are static facts about the module, not a theorem about the agent. The Lean proof of the
+minimum-k lemma is not yet formalized.

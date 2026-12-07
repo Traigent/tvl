@@ -47,16 +47,31 @@
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
       },
       "additionalProperties": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["n", "k"],
-        "properties": {
-          "n": { "type": "integer", "minimum": 0 },
-          "k": { "type": "integer", "minimum": 0 },
-          "u": { "type": "integer", "minimum": 0 },
-          "pl": { "type": "integer", "minimum": 0 },
-          "complete": { "type": "boolean" }
-        }
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["n", "k"],
+            "properties": {
+              "n": { "type": "integer", "minimum": 0 },
+              "k": { "type": "integer", "minimum": 0 },
+              "u": { "type": "integer", "minimum": 0 },
+              "pl": { "type": "integer", "minimum": 0 },
+              "complete": { "type": "boolean" }
+            }
+          },
+          {
+            "type": "object",
+            "description": "TVL 1.8 (RFC 0013): outcome of a promotion aggregate_bound monitor over the gate set. sum is an exact decimal string; mean compares sum with bound * n. A string that is not a valid exact decimal passes the schema and the gate reports UNKNOWN(aggregate_precision_limit).",
+            "additionalProperties": false,
+            "required": ["n", "sum", "complete"],
+            "properties": {
+              "n": { "type": "integer", "minimum": 0 },
+              "sum": { "type": "string" },
+              "complete": { "type": "boolean" }
+            }
+          }
+        ]
       }
     },
     "objectives": {

@@ -321,6 +321,58 @@ def aggregate_verdict(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {"verdict": "MET" if holds else "BREACHED", "sum": minimal_decimal_str(total), "member_count": count}
 
 
+def promotion_aggregate_verdict(requirement: Mapping[str, Any], outcome: Mapping[str, Any]) -> dict[str, Any]:
+    """Exact verdict of a promotion-phase ``aggregate_bound`` monitor (RFC 0013 2.2(2)).
+
+    ``outcome`` is the candidate bundle's ``{n, sum, complete}`` over the gate set. ``complete``
+    not true is UNKNOWN(incomplete); complete with ``n`` = 0 is UNKNOWN(insufficient). Otherwise
+    ``sum`` is compared with the bound, or with ``bound * n`` for a mean, in exact rational
+    arithmetic and with no division. A ``sum`` or bound whose encoding is malformed or longer than
+    the numeric limit is UNKNOWN(aggregate_precision_limit), never a conversion error.
+    """
+    n, total, complete = outcome.get("n"), outcome.get("sum"), outcome.get("complete")
+    if type(n) is not int or n < 0 or type(complete) is not bool or not isinstance(total, str):
+        raise RuntimeClosedError("runtime_report_conservation")
+    counts = {"n": n, "sum": total, "complete": complete}
+
+    def unknown(reason: str) -> dict[str, Any]:
+        return {"verdict": "UNKNOWN", "reason": reason, "mapped_decision": "NoDecision", "counts": counts}
+
+    if not complete:
+        return unknown("incomplete")
+    if n == 0:
+        return unknown("insufficient")
+    aggregate = requirement.get("aggregate")
+    bound = requirement.get("bound")
+    if not isinstance(aggregate, Mapping) or not isinstance(bound, Mapping) or len(bound) != 1 or set(bound) - {"lte", "gte"}:
+        raise RuntimeClosedError("runtime_invalid_profile")
+    op = aggregate.get("op")
+    if op not in {"sum", "mean"}:
+        raise RuntimeClosedError("runtime_invalid_profile")
+    direction = next(iter(bound))
+    raw_bound = bound[direction]
+    try:
+        if isinstance(raw_bound, str) and len(raw_bound) > _MAX_NUMERIC_CHARS:
+            raise _PrecisionLimit
+        bound_value = to_fraction(raw_bound)
+        total_value = _decimal(total)
+    except _PrecisionLimit:
+        return unknown("aggregate_precision_limit")
+    if total_value is None:
+        return unknown("aggregate_precision_limit")  # a malformed encoding is a precision-limit result, not a crash
+    if bound_value < 0:
+        raise RuntimeClosedError("runtime_invalid_profile")
+    # For mean, compare S with n * bound: equal to S / n against bound because n > 0, no division.
+    limit_value = bound_value * (n if op == "mean" else 1)
+    holds = total_value <= limit_value if direction == "lte" else total_value >= limit_value
+    return {
+        "verdict": "MET" if holds else "BREACHED",
+        "reason": None,
+        "mapped_decision": "pass" if holds else "Reject",
+        "counts": counts,
+    }
+
+
 # ---------------------------------------------------------------------------
 # report/2 exchange
 # ---------------------------------------------------------------------------

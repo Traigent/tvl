@@ -1857,6 +1857,32 @@ Thus any rejection dominates any inconclusive monitor. Passing all monitors does
 
 **Chance constraints and promotion rate monitors.** A 1.2 chance constraint with threshold `θ` and confidence `c` passes on `k` violations in `n ≥ 1` trials iff the one-sided Clopper–Pearson upper bound at confidence `c` is at most `θ` (Definition 9.8). By the beta–binomial identity this holds, in exact arithmetic, iff `k < n ∧ T⁻(n,θ,k) ≤ 1 − c`: at `u = 0` and matched confidence, a chance-constraint pass is exactly the promotion monitor's `MET` test on the same counts. (The chance constraint computes the bound in floating point, so the two can differ at exact ties.) The monitor returns `MET` when, in addition, `n ≥ min_samples` and its breach test, which is checked first, does not hold; the breach and `MET` tests cannot both hold when `c_conf ≥ α_FA`. The two differ in what failure means. The chance constraint maps every non-pass to `Reject`, whether the counts demonstrate a breach or are merely inconclusive. The monitor maps a demonstrated breach (`k ≥ 1 ∧ T⁺(n,θ,k) < α_FA`) to `Reject` and an inconclusive result to `NoDecision`. Example: `n = 10`, `k = 1`, `θ = 0.1`, `c = 0.95`, `α_FA = 0.05`. `T⁻(10, 1/10, 1) = 0.7360989291 > 0.05`, so neither passes, and the chance constraint rejects (its upper bound is about 0.394). `T⁺(10, 1/10, 1) = 0.6513215599` is not below `0.05`, so the monitor does not breach: it returns `UNKNOWN(inconclusive)`, which maps to `NoDecision`. Legacy behaviour is unchanged: chance constraints keep Definition 9.8, a module without promotion monitors gates exactly as before, and when both are present the chance constraint's `Reject` still wins the join.
 
+#### 12.7.1 Realization and the minimum number of examples (TVL 1.8)
+
+This subsection is the semantics of [RFC 0013](rfc-0013-requirements-and-realizations.md), accepted on 2026-12-07 as TVL 1.8.0. It changes nothing for a module that declares a version below 1.8.
+
+**Gate extensions.** For a monitor of a requirement with `blocks_promotion=false`, the verdict is computed and reported as in Definition 12.16 and is left out of the join of Definition 12.15; every other monitor joins as before, so Theorem 12.3 holds with `∀μ` ranging over the blocking promotion monitors. A promotion monitor of an `aggregate_bound` requirement (`exact_aggregate_v1`, source `evaluation_set`) reads the outcome `{n,sum,complete}` with `n∈ℕ` and `sum` an exact nonnegative decimal. Apply the first matching row: `complete≠true` gives `UNKNOWN(incomplete)`; `n=0` gives `UNKNOWN(insufficient)`; a `sum` or bound whose encoding breaks the numeric limits gives `UNKNOWN(aggregate_precision_limit)`; otherwise the monitor is `MET` iff `sum ≤ b` (operator `sum`) or `sum ≤ b·n` (operator `mean`) for an `lte` bound `b` (`≥` for `gte`), in exact rational arithmetic with no division, and `BREACHED` otherwise.
+
+Let `M` be a 1.8 module with requirements `Q`, Realizations `Z` and monitors `W`. Write `Promo(q)` iff `q` has a promotion-phase monitor and `Blocks(q)` iff `blocks_promotion(q)` is true. For a promotion monitor `w` of `q` let `min_k(q,w)` be `max(n*(θ,c), min_samples(w))` for `rate_bound`, where `n*(θ,c)` is the smallest `n` with `(1−θ)^n ≤ 1−c`; `min_samples(w)` for `zero_tolerance`; and `0` for `aggregate_bound`. Let `min_k(q)` be the maximum of `min_k(q,w)` over the promotion-phase monitors `w` of `q`. Absent counts are read as 0.
+
+**Definition 12.30 (Realized)**. For a 1.8 module,
+
+```
+Realized(q) ⟺ ∃! z ∈ Z . z.requirement = q ∧ z.status = confirmed
+              ∧ evaluation_set.holdout is declared
+              ∧ at least one entry of z.implementation is a valid reference
+              ∧ (checker(q) defined ⟹ z.checker = checker(q))
+              ∧ (q is not aggregate_bound ⟹ z.examples.tuning ≥ 1 ∧ z.examples.holdout ≥ min_k(q))
+```
+
+A valid reference is an entry with exactly one of `variable`, resolving to a `tvars` or `cvars` name, or `code`, matching the dotted identifier pattern. The module is valid only if `Promo(q) ∧ Blocks(q) ⟹ Realized(q)` for every `q`, and the checker conjunct holds for every `q` with `Promo(q)` whether or not `Blocks(q)`. The state of `q` is `too_few_examples` iff every conjunct holds except `z.examples.holdout ≥ min_k(q)`. A realized requirement binds the `n` of each of its promotion monitors to `z.examples.holdout`: `n` equals it without `among` and is at most it with `among`; otherwise the readiness issue is `realization_count_mismatch`. A metered requirement has no binding.
+
+**Lemma 12.1 (Minimum k)**. For a `rate_bound` promotion monitor `w` of `q` with limit `θ`, confidence `c` and `n` examples, if `n < min_k(q,w)` then row 7 of Definition 12.16 cannot fire for any `k`, so `w` never answers `MET`.
+
+*Proof*: If `n < min_samples(w)`, row 1 or row 4 decides first, and neither gives `MET`. Otherwise `n < n*(θ,c)`, so `(1−θ)^n > 1−c`. The tail `T⁻(n,θ,k) = Pr[Bin(n,θ) ≤ k]` is a sum of non-negative terms that grows with `k`, so for every `k ≥ 0` it is at least `Pr[Bin(n,θ) ≤ 0] = (1−θ)^n > 1−c`. The condition `T⁻(n,θ,k) ≤ 1−c` of row 7 fails for every `k`. □
+
+Hence the verdict is `BREACHED` (row 6), `UNKNOWN(insufficient)` or `UNKNOWN(inconclusive)`, and the gate answer is `Reject` or `NoDecision`, never `Promote`. The converse holds at `k = 0` and `n ≥ min_k(q,w)` (row 7 holds because `T⁻(n,θ,0) = (1−θ)^n ≤ 1−c`, and `k < n` since `n ≥ 1`), provided rows 1 to 4 do not fire. The Lean proof of Lemma 12.1 is not yet formalized: no declaration in `proofs/` states it, and the statement is a paper result until one does. The realization conditions are static facts about the module, not a theorem about the agent; what they leave unchecked is listed in the language reference.
+
 ---
 
 ### 12.8 Episodes

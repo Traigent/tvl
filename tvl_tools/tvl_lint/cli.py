@@ -5,6 +5,7 @@ from typing import Any
 
 from tvl.lints import lint_module, lint_pack
 from tvl.loader import is_pack_document
+from tvl.realizations import analyze_realizations, format_report
 from tvl_tools.cli_utils import blocking_issues, add_common_args, format_issue_line, get_format, handle_error, load_yaml_safely, print_output
 
 
@@ -35,11 +36,38 @@ def main() -> None:
         help="Float precision factor P for SMT encoding (default: 1000). "
         "Higher values allow finer float distinctions but may increase solver time.",
     )
+    parser.add_argument(
+        "--realizations",
+        action="store_true",
+        help="Print the realization report of RFC 0013 (one row per requirement) instead of the lint issues; "
+        "exit 1 when a blocking requirement is not realized",
+    )
     add_common_args(parser)
     args = parser.parse_args()
 
     try:
         doc = load_yaml_safely(args.file)
+        if args.realizations:
+            if not isinstance(doc, dict) or is_pack_document(doc):
+                raise ValueError("--realizations needs a TVL module")
+            analysis = analyze_realizations(doc)
+            status = analysis.exit_status()
+            if get_format(args) == "json":
+                print_output(
+                    {
+                        "ok": status == 0,
+                        "file": str(args.file),
+                        "applies": analysis.applies,
+                        "rows": [{k: v for k, v in row.items() if k not in {"blocking", "missing_parts"}} for row in analysis.rows],
+                        "issues": analysis.issues,
+                        "notes": analysis.notes,
+                        "exit_status": status,
+                    },
+                    "json",
+                )
+            else:
+                print(format_report(analysis))
+            sys.exit(status)
         if isinstance(doc, dict):
             issues = lint(doc, precision=args.precision)
         else:

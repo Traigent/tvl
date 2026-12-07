@@ -239,6 +239,9 @@ def main() -> None:
                 print(f"Reason: {reason}")
             else:
                 print(f"Reason: {evidence.get('decision_reason', '')}")
+            not_met = evidence.get("summary", {}).get("non_blocking_not_met")
+            if not_met:
+                print(f"Non-blocking monitors not met (reported, left out of the join): {', '.join(not_met)}")
             if warnings:
                 print("Warnings:")
                 for warning in warnings:

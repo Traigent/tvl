@@ -14,7 +14,14 @@ from .canonical import RuntimeClosedError, to_fraction
 def evaluate_promotion_monitor(
     req: Mapping[str, Any], mon: Mapping[str, Any], outcome: Mapping[str, Any],
 ) -> Dict[str, Any]:
-    """Evaluate complete promotion counts; unresolved evidence requires an external engine."""
+    """Evaluate complete promotion counts; unresolved evidence requires an external engine.
+
+    An ``aggregate_bound`` requirement (RFC 0013 2.2(2)) is judged on its ``{n, sum, complete}`` outcome instead.
+    """
+    if req.get("kind") == "aggregate_bound":
+        from .runtime_aggregate import promotion_aggregate_verdict
+
+        return promotion_aggregate_verdict(req, outcome)
     if not {"n", "k"} <= outcome.keys():
         raise RuntimeClosedError("runtime_report_conservation")
     counts = {key: outcome.get(key, 0) for key in ("n", "k", "u", "pl")}

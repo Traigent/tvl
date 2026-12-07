@@ -9,6 +9,7 @@ from math import lcm
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .model import ExactLiteralLimitError, exact_number_or_none
+from .realizations import analyze_realizations, uses_realization_surface
 from .structural_parser import Literal, StructuralParseError, clause_to_string, parse_expression
 
 Issue = Dict[str, Any]
@@ -98,12 +99,13 @@ def lint_module(
     _lint_objectives(doc, issues)
     _lint_promotion_policy(doc, issues)
     _lint_exploration(doc, issues)
-    if _uses_13_constructs(doc):
+    if _uses_13_constructs(doc) or _uses_18_constructs(doc):
         runtime_start = len(issues)
         _lint_runtime_version(doc, issues)
         _lint_requirements(doc, issues, checker_registry=checker_registry)
         _lint_monitors(doc, issues, is_pack=False, floor_provenance=floor_provenance)
         _lint_responses(doc, issues)
+        issues.extend(analyze_realizations(doc).issues)
         _address_runtime_issues(issues, runtime_start)
     # Add formal verification scope warnings
     issues.extend(check_formal_verification_scope(doc, precision))
@@ -3681,7 +3683,7 @@ def _uses_13_constructs(doc: Dict[str, Any]) -> bool:
     """RFC 0003 §11.1: presence-based opt-in for TVL 1.3 runtime blocks."""
     if not isinstance(doc, dict):
         return False
-    return any(key in doc for key in ("requirements", "monitors", "responses"))
+    return any(key in doc for key in ("requirements", "monitors", "responses", "realizations"))
 
 
 def _is_int_strict(value: Any) -> bool:
@@ -3726,12 +3728,12 @@ def _lint_runtime_version(doc: Dict[str, Any], issues: List[Issue]) -> None:
         issues.append(
             {
                 "code": "runtime_version_required",
-                "message": "Runtime constructs and packs require tvl_version: '1.3' (or '1.4' with RFC 0004 constructs, '1.5' with RFC 0005 constructs, '1.7' with RFC 0011/0012 constructs)",
+                "message": "Runtime constructs and packs require tvl_version: '1.3' (or '1.4' with RFC 0004 constructs, '1.5' with RFC 0005 constructs, '1.7' with RFC 0011/0012 constructs, '1.8' with RFC 0013 constructs)",
                 "path": ["tvl_version"],
                 "severity": "error",
             }
         )
-    elif not isinstance(doc.get("tvl_version"), str) or doc.get("tvl_version") not in {"1.3", "1.4", "1.5", "1.7"}:
+    elif not isinstance(doc.get("tvl_version"), str) or doc.get("tvl_version") not in {"1.3", "1.4", "1.5", "1.7", "1.8"}:
         issues.append(
             {
                 "code": "declared_version_below_constructs",
@@ -3759,6 +3761,21 @@ def _lint_runtime_version(doc: Dict[str, Any], issues: List[Issue]) -> None:
             "message": 'External and schedule triggers, admit, protects and closure_scope require tvl_version: "1.7" (DRAFT RFC 0011/0012)',
             "path": ["tvl_version"], "severity": "error",
         })
+    elif doc.get("tvl_version") in {"1.3", "1.4", "1.5", "1.7"} and _uses_18_constructs(doc):
+        issues.append({
+            "code": "declared_version_below_constructs",
+            "message": 'Realizations, blocks_promotion, holdout and example counts, a checker zero_tolerance violation, a promotion aggregate_bound monitor and the latency_ms aggregate metric require tvl_version: "1.8" (RFC 0013)',
+            "path": ["tvl_version"], "severity": "error",
+        })
+
+
+def _uses_18_constructs(doc: Dict[str, Any]) -> bool:
+    """RFC 0013 §3: presence-based opt-in for the 1.8 constructs (the shared detector lives in tvl.realizations)."""
+    return uses_realization_surface(doc)
+
+
+def _is_18(doc: Dict[str, Any]) -> bool:
+    return isinstance(doc, dict) and doc.get("tvl_version") == "1.8"
 
 
 def _uses_17_constructs(doc: Dict[str, Any]) -> bool:
@@ -3929,6 +3946,7 @@ def _lint_predicate(
     *,
     exact_only: bool = False,
     checker_only: bool = False,
+    allow_checker_exact: bool = False,
     checker_registry: Optional[Dict[str, Sequence[str]]] = None,
 ) -> None:
     if not isinstance(pred, dict):
@@ -3967,7 +3985,7 @@ def _lint_predicate(
         )
         return
 
-    if exact_only and (has_metric or has_checker):
+    if exact_only and (has_metric or (has_checker and not allow_checker_exact)):
         issues.append(
             {
                 "code": "runtime_zero_tolerance_inexact",
@@ -4360,9 +4378,21 @@ def _lint_requirements(
 
     legacy_names = _legacy_module_names(doc)
     seen_names: Set[str] = set()
+    is_18 = _is_18(doc)
+    # RFC 0013 §2.2(3): blocks_promotion is a 1.8 key; below 1.8 the version lint reports it and the key stays unaccepted.
+    v18_keys = {"blocks_promotion"} if _is_18(doc) else set()
 
     for idx, req in enumerate(reqs):
         path = ["requirements", idx]
+        if isinstance(req, dict) and "blocks_promotion" in req and type(req["blocks_promotion"]) is not bool and is_18:
+            issues.append(
+                {
+                    "code": "runtime_invalid_profile",
+                    "message": "blocks_promotion must be a boolean",
+                    "path": path + ["blocks_promotion"],
+                    "severity": "error",
+                }
+            )
         if not isinstance(req, dict):
             issues.append(
                 {
@@ -4431,7 +4461,7 @@ def _lint_requirements(
                     }
                 )
             req_keys = {"name", "kind", "unit", "violation", "max_rate"}
-            allowed = req_keys | {"among"}
+            allowed = req_keys | {"among"} | v18_keys
             if not req_keys <= set(req.keys()) <= allowed:
                 issues.append(
                     {
@@ -4488,7 +4518,7 @@ def _lint_requirements(
                     }
                 )
             req_keys = {"name", "kind", "unit", "violation"}
-            allowed = req_keys | {"among"}
+            allowed = req_keys | {"among"} | v18_keys
             if not req_keys <= set(req.keys()) <= allowed:
                 issues.append(
                     {
@@ -4504,6 +4534,7 @@ def _lint_requirements(
                     path + ["violation"],
                     issues,
                     exact_only=True,
+                    allow_checker_exact=is_18,  # RFC 0013 §2.2(1): a checker violation under zero_tolerance is 1.8-only
                     checker_registry=checker_registry,
                 )
             if "among" in req:
@@ -4524,7 +4555,7 @@ def _lint_requirements(
                         "severity": "error",
                     }
                 )
-            if set(req.keys()) != {"name", "kind", "unit", "of", "within_hours"}:
+            if set(req.keys()) - v18_keys != {"name", "kind", "unit", "of", "within_hours"}:
                 issues.append(
                     {
                         "code": "runtime_invalid_profile",
@@ -4553,7 +4584,7 @@ def _lint_requirements(
                         "severity": "error",
                     }
                 )
-            if set(req.keys()) != {"name", "kind", "unit", "of", "max_stale_windows"}:
+            if set(req.keys()) - v18_keys != {"name", "kind", "unit", "of", "max_stale_windows"}:
                 issues.append(
                     {
                         "code": "runtime_invalid_profile",
@@ -4573,7 +4604,7 @@ def _lint_requirements(
                     }
                 )
         elif kind == "aggregate_bound":
-            _lint_aggregate_requirement(req, path, issues, checker_registry=checker_registry)
+            _lint_aggregate_requirement(req, path, issues, checker_registry=checker_registry, v18=is_18)
 
 
 def _lint_aggregate_requirement(
@@ -4582,6 +4613,7 @@ def _lint_aggregate_requirement(
     issues: List[Issue],
     *,
     checker_registry: Optional[Dict[str, Sequence[str]]] = None,
+    v18: bool = False,
 ) -> None:
     """RFC 0005 §2.3: census aggregate requirement variant checks."""
 
@@ -4591,7 +4623,7 @@ def _lint_aggregate_requirement(
     if req.get("unit") not in _UNIT_KINDS:
         error("runtime_invalid_profile", "aggregate_bound unit must be 'trace' or 'invocation'", ["unit"])
     req_keys = {"name", "kind", "unit", "aggregate", "bound"}
-    if not req_keys <= set(req) <= req_keys | {"among"}:
+    if not req_keys <= set(req) <= req_keys | {"among"} | ({"blocks_promotion"} if v18 else set()):
         error("runtime_invalid_profile", "aggregate_bound has missing or forbidden fields", [])
     if "among" in req:
         _lint_predicate(req["among"], path + ["among"], issues, checker_only=True, checker_registry=checker_registry)
@@ -4605,7 +4637,7 @@ def _lint_aggregate_requirement(
             if not isinstance(op, str) or op not in _AGG_OPS:
                 error("runtime_unknown_kind", "Unknown aggregate operator", ["aggregate", "op"])
                 op = None
-            if not isinstance(metric, str) or metric not in _AGG_METRICS:
+            if not isinstance(metric, str) or metric not in (_AGG_METRICS | {"latency_ms"} if v18 else _AGG_METRICS):
                 error("runtime_unknown_kind", "Unknown aggregate metric", ["aggregate", "metric"])
                 metric = None
             digest = aggregate.get("source_digest")
@@ -5134,7 +5166,10 @@ def _lint_monitors(
             if source != "windows" or phase != "runtime" or method != "exact_count_v1":
                 compat_ok = False
         elif req_kind == "aggregate_bound":
-            if source != "customer_side" or phase != "runtime" or method != "exact_aggregate_v1":
+            runtime_form = source == "customer_side" and phase == "runtime"
+            # RFC 0013 §2.2(2): in a 1.8 module a promotion aggregate_bound monitor reads the evaluation set.
+            promotion_form = _is_18(doc) and source == "evaluation_set" and phase == "promotion"
+            if not (runtime_form or promotion_form) or method != "exact_aggregate_v1":
                 compat_ok = False
         if req_kind == "aggregate_bound" and is_backend:
             issues.append(
@@ -5145,7 +5180,22 @@ def _lint_monitors(
                     "severity": "error",
                 }
             )
-        if not compat_ok and not is_backend:
+        checker_zero_other_source = (
+            req_kind == "zero_tolerance"
+            and _is_18(doc)
+            and "checker" in viol
+            and source not in {"customer_side", "evaluation_set"}
+        )
+        if checker_zero_other_source:
+            issues.append(
+                {
+                    "code": "runtime_zero_tolerance_checker_source",
+                    "message": "A checker-based zero_tolerance monitor needs evidence source evaluation_set or customer_side (RFC 0013 §2.2)",
+                    "path": path + ["evidence", "source"],
+                    "severity": "error",
+                }
+            )
+        elif not compat_ok and not is_backend:
             issues.append(
                 {
                     "code": "runtime_invalid_profile",

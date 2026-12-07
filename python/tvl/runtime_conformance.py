@@ -253,7 +253,7 @@ def run_runtime_conformance_case(case, *, case_path=None):
             "monitor_outcomes": inp["monitor_outcomes"],
         }
         norm_b, _warns, readiness = prepare_measurement_bundle(doc, meas_bundle, role=role)
-        ext_readiness = [r["code"] for r in readiness if r.get("code") == "missing_monitor_counts"]
+        ext_readiness = [r["code"] for r in readiness if r.get("code") in {"missing_monitor_counts", "realization_count_mismatch"}]
         if "readiness_issues" in expected:
             _check(ext_readiness == expected["readiness_issues"], "readiness_issues mismatch")
         if "normalized_monitor_outcomes" in expected:
@@ -263,11 +263,53 @@ def run_runtime_conformance_case(case, *, case_path=None):
             )
         return
 
+    if kind == "promotion_monitor":
+        _run_promotion_monitor_case(doc, inp, expected)
+        return
+
+    if kind == "gate":
+        _run_gate_case(doc, inp, expected)
+        return
+
     if kind == "toolchain":
         _run_toolchain_conformance_case(case)
         return
 
     raise ConformanceFailureError(f"Unsupported input kind: {kind}")
+
+def _run_promotion_monitor_case(doc: Mapping[str, Any], inp: Mapping[str, Any], expected: Mapping[str, Any]) -> None:
+    """RFC 0013: the verdict of one promotion monitor for each supplied outcome, in order."""
+    from tvl.promotion_monitor import evaluate_promotion_monitor
+    mons = {m["name"]: m for m in (doc.get("monitors") or []) if isinstance(m, Mapping)}
+    reqs = {r["name"]: r for r in (doc.get("requirements") or []) if isinstance(r, Mapping)}
+    mon = mons[str(inp["monitor"])]
+    req = reqs[mon["requirement"]]
+    results = [evaluate_promotion_monitor(req, mon, outcome) for outcome in inp["outcomes"]]
+    actual = [{"verdict": r["verdict"], "reason": r["reason"]} for r in results]
+    _check(actual == expected["monitor_results"], f"monitor_results mismatch: {actual!r}")
+
+
+def _run_gate_case(doc: Mapping[str, Any], inp: Mapping[str, Any], expected: Mapping[str, Any]) -> None:
+    """RFC 0013: run the promotion gate on a superior candidate with the supplied monitor outcomes."""
+    from tvl.promotion import epsilon_pareto_gate
+    incumbent = {"objective_values": {"quality": {"samples": [0.8, 0.81, 0.79, 0.8, 0.82, 0.8, 0.79, 0.81, 0.8, 0.8]}}}
+    candidate = {"objective_values": {"quality": {"samples": [0.9, 0.91, 0.89, 0.9, 0.92, 0.9, 0.89, 0.91, 0.9, 0.9]}},
+                 "monitor_outcomes": inp["monitor_outcomes"]}
+    inc_b, _w, inc_ready = prepare_measurement_bundle(doc, incumbent, role="incumbent")
+    cand_b, _w, cand_ready = prepare_measurement_bundle(doc, candidate, role="candidate")
+    _check(not inc_ready and not cand_ready, f"bundles are not promotion-ready: {cand_ready}")
+    decision, evidence = epsilon_pareto_gate(
+        incumbent=inc_b, candidate=cand_b, policy=doc["promotion_policy"], objectives=doc["objectives"],
+        requirements=doc.get("requirements"), monitors=doc.get("monitors"),
+    )
+    _check(decision == expected["gate_decision"], f"gate decision {decision!r}")
+    if "monitor_verdicts" in expected:
+        actual = {name: r["verdict"] for name, r in evidence.get("promotion_monitors", {}).items()}
+        _check(actual == expected["monitor_verdicts"], f"monitor_verdicts mismatch: {actual!r}")
+    if "non_blocking_not_met" in expected:
+        got = evidence["summary"].get("non_blocking_not_met", [])
+        _check(got == expected["non_blocking_not_met"], f"non_blocking_not_met mismatch: {got!r}")
+
 
 def _build_synthetic_tokens_for_docs(docs: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
     """Build synthetic token map entries following README-oracle-findings.md conventions."""
@@ -513,6 +555,11 @@ _ALLOWED_EXPECTED_KEYS_BY_KIND.update({
 LANGUAGE_FAMILY_GLOBS["language/persistence"] = ("persistence/*.yml",)
 LANGUAGE_FAMILY_GLOBS["language/aggregate"] = ("aggregate/*.yml",)
 LANGUAGE_FAMILY_GLOBS["language/aggregate_report"] = ("aggregate_report/*.yml",)
+LANGUAGE_FAMILY_GLOBS["language/realizations"] = ("realizations/*.yml",)
+_ALLOWED_EXPECTED_KEYS_BY_KIND.update({
+    "promotion_monitor": {"monitor_results"},
+    "gate": {"gate_decision", "monitor_verdicts", "non_blocking_not_met"},
+})
 
 
 def _subset(expected: Any, actual: Any, where: str = "") -> None:
