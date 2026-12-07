@@ -1,6 +1,6 @@
 case_format: tvl-runtime-case/1
 family: realizations
-description: 'R1 with blocks_promotion false and 14 examples: a warning, not an error'
+description: 'R1 with blocks_promotion false and 14 examples: info (reported, not refused), not an error'
 spec_refs:
 - formalization/rfc-0013-requirements-and-realizations.md#25-when-is-a-requirement-realized-static-rule
 module:
@@ -128,5 +128,5 @@ input:
 expected:
   diagnostics:
   - code: realization_too_few_examples
-    severity: warning
+    severity: info
   no_errors: true

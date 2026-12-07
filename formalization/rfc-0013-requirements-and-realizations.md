@@ -189,15 +189,15 @@ the requirement states the Metric. Examples are required for every requirement e
 
 | Code | Sev | Condition |
 |---|---|---|
-| `requirement_not_realized` | E/W | no Realization names the requirement, or its Realization is stale; the message names the requirement and the missing parts |
-| `realization_missing_implementation` | E/W | `implementation` absent, empty, or with no valid reference (§4) |
+| `requirement_not_realized` | E/I | no Realization names the requirement, or its Realization is stale; the message names the requirement and the missing parts |
+| `realization_missing_implementation` | E/I | `implementation` absent, empty, or with no valid reference (§4) |
 | `realization_missing_checker` | E | `checker` absent on a checker-based requirement |
 | `realization_checker_mismatch` | E | `checker` differs from the checker of the requirement's `violation` predicate, or is present where the predicate has none |
-| `realization_too_few_examples` | E/W | Holdout count is below the minimum of §2.6; the message names `have`, `minimum`, the partition and the monitor that sets the minimum |
+| `realization_too_few_examples` | E/I | Holdout count is below the minimum of §2.6; the message names `have`, `minimum`, the partition and the monitor that sets the minimum |
 | `realization_minimum_not_computable` | E | the exact minimum of §2.6 cannot be decided within the documented work limit (a power comparison above 2^27 bits, needed only when n* lies within 1e-20 of an integer); no number is guessed |
-| `realization_no_tuning_examples` | E/W | tuning count is 0 or absent |
-| `realization_holdout_not_declared` | E/W | a requirement with a promotion monitor in a 1.8 module and no `evaluation_set.holdout`; `missing_part=examples` |
-| `realization_min_samples_required` | E/W | a `zero_tolerance` promotion monitor has no explicit `decision.min_samples` (§2.6) |
+| `realization_no_tuning_examples` | E/I | tuning count is 0 or absent |
+| `realization_holdout_not_declared` | E/I | a requirement with a promotion monitor in a 1.8 module and no `evaluation_set.holdout`; `missing_part=examples` |
+| `realization_min_samples_required` | E/I | a `zero_tolerance` promotion monitor has no explicit `decision.min_samples` (§2.6) |
 | `checker_not_realized` | E | a checker of the inventory (below) is named by no Realization |
 | `realization_unknown_requirement` | E | `requirement` names no `requirements[]` entry |
 | `realization_duplicate` | E | two Realizations name one requirement |
@@ -213,8 +213,8 @@ the requirement states the Metric. Examples are required for every requirement e
 | `declared_version_below_constructs` | E | a 1.8 construct and `tvl_version` below `"1.8"` (existing code, `P:3737-3762`) |
 | `realization_count_mismatch` | readiness | at the gate, `n` of a promotion monitor does not fit the Holdout count (§2.7) |
 
-**Severity.** The rows marked E/W are errors when the requirement has `blocks_promotion` true (the default) and warnings
-when it is false. The three checker rows (`realization_missing_checker`, `realization_checker_mismatch`,
+**Severity.** The rows marked E/I (error or `info`) are errors when the requirement has `blocks_promotion` true (the default) and `info` findings
+when it is false. `tvl-validate` refuses a module on any finding that is not `info`, so "reported, not refused" needs `info`, not `warning`. The three checker rows (`realization_missing_checker`, `realization_checker_mismatch`,
 `checker_not_realized`) are errors whatever `blocks_promotion` says, because a missing or wrong checker means the limit
 would be judged on the wrong check. The **checker inventory** is every checker id that appears in the `violation` predicate
 of a requirement that has a promotion-phase monitor, in a 1.8 module. A checker used only in `among` selects the population
@@ -522,7 +522,7 @@ exit status: 1
 R1 needs 29 Holdout examples at θ = 0.10 and c = 0.95 (the table of §2.6) and has 14, so it reports `too_few_examples`. Its
 monitor could never answer MET, even with no failures. R4 meets its declared `min_samples` of 12. R6 needs only its
 implementation component, and its Metric is stated by the requirement. The exit status is 1 because R1 blocks promotion and is not `realized`. Setting
-`blocks_promotion: false` on R1 would turn the error into a warning and leave R1 out of the join.
+`blocks_promotion: false` on R1 would turn the error into an `info` finding and leave R1 out of the join.
 
 ## 3. Compatibility
 
@@ -591,7 +591,7 @@ Case names (directories to follow the existing layout under `conformance/cases/`
 | `runtime/realizations/checker-zero-tolerance-source.yml` | checker `zero_tolerance` with `backend_trace_metadata` | `runtime_zero_tolerance_checker_source` |
 | `runtime/realizations/not-sealed.yml` | `sealed: false` | `holdout_not_sealed` (warning) |
 | `runtime/realizations/version-below.yml` | `realizations` with `tvl_version: "1.7"` | `declared_version_below_constructs` |
-| `runtime/realizations/non-blocking-warning.yml` | R1 with `blocks_promotion: false`, 14 examples | warning, not error |
+| `runtime/realizations/non-blocking-warning.yml` | R1 with `blocks_promotion: false`, 14 examples | `info` (reported, not refused), not error |
 | `runtime/promotion/realization-checker-zero-tolerance.yml` | counts k = 0 complete, n = 12; then k = 1 | `MET`; `BREACHED` |
 | `runtime/promotion/realization-promotion-aggregate.yml` | `{n, sum, complete}`: complete mean within bound (checked as `sum` against `bound * n`); incomplete; n = 0; overlong `sum` | `MET`; `UNKNOWN(incomplete)`; `UNKNOWN(insufficient)`; `UNKNOWN(aggregate_precision_limit)` |
 | `runtime/promotion/realization-non-blocking-excluded.yml` | non-blocking monitor `BREACHED`, others `MET` | `Promote`, breach reported |

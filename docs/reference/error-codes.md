@@ -1321,21 +1321,21 @@ Reactive constructs require quoted `tvl_version` "1.4" or later ("1.5" is also a
 These diagnostics belong to [RFC 0013](../../formalization/rfc-0013-requirements-and-realizations.md). They apply only to a
 module that declares `tvl_version: "1.8"`, and `lint` reports them. A Realization is the `realizations` entry that states what
 implements one requirement and the examples that test it. Every row that carries a requirement also carries the
-`requirement` name and a `missing_part` list over `implementation`, `checker` and `examples`. Rows marked E/W are errors
-when the requirement has `blocks_promotion` true (the default) and warnings when it is false. `tvl-lint --realizations
+`requirement` name and a `missing_part` list over `implementation`, `checker` and `examples`. Rows marked E/I (error, or `info` when non-blocking) are errors
+when the requirement has `blocks_promotion` true (the default) and `info` findings when it is false (`tvl-validate` refuses on warnings, so a non-blocking finding is reported as `info`, not refused). `tvl-lint --realizations
 <module>` prints the same rows as a report and exits 1 when a blocking requirement is not realized.
 
 | Code | Severity | Condition |
 |---|---|---|
-| `requirement_not_realized` | E/W | a requirement with a promotion monitor has no Realization, or its Realization is stale or has no `status` (the `missing_part` list is empty for a stale one) |
-| `realization_missing_implementation` | E/W | `implementation` is absent, empty or has no valid reference |
+| `requirement_not_realized` | E/I | a requirement with a promotion monitor has no Realization, or its Realization is stale or has no `status` (the `missing_part` list is empty for a stale one) |
+| `realization_missing_implementation` | E/I | `implementation` is absent, empty or has no valid reference |
 | `realization_missing_checker` | error | `checker` is absent on a checker-based requirement |
 | `realization_checker_mismatch` | error | `checker` differs from the checker of the requirement's `violation` predicate, or is present where the predicate decides each example |
-| `realization_too_few_examples` | E/W | the Holdout count is below the minimum of the evidence rule (RFC 0013 §2.6); the diagnostic carries `partition`, `have`, `minimum` and the monitor that sets the minimum |
+| `realization_too_few_examples` | E/I | the Holdout count is below the minimum of the evidence rule (RFC 0013 §2.6); the diagnostic carries `partition`, `have`, `minimum` and the monitor that sets the minimum |
 | `realization_minimum_not_computable` | error | the exact minimum of the evidence rule cannot be decided within the work limit; no number is guessed |
-| `realization_no_tuning_examples` | E/W | the tuning count is 0 or absent |
-| `realization_holdout_not_declared` | E/W | a requirement with a promotion monitor in a 1.8 module and no `evaluation_set.holdout` |
-| `realization_min_samples_required` | E/W | a `zero_tolerance` promotion monitor has no explicit `decision.min_samples` |
+| `realization_no_tuning_examples` | E/I | the tuning count is 0 or absent |
+| `realization_holdout_not_declared` | E/I | a requirement with a promotion monitor in a 1.8 module and no `evaluation_set.holdout` |
+| `realization_min_samples_required` | E/I | a `zero_tolerance` promotion monitor has no explicit `decision.min_samples` |
 | `checker_not_realized` | error | a checker of a `violation` predicate of a requirement with a promotion monitor is named by no confirmed Realization (a checker only in `among` is outside this rule) |
 | `realization_unknown_requirement` | error | `requirement` names no `requirements` entry |
 | `realization_duplicate` | error | two Realizations name one requirement |

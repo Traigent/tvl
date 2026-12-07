@@ -95,7 +95,7 @@ def check_case(path: Path, known_codes: set[str]) -> dict:
     require(not (asserted_codes(expected) - known_codes), f"codes outside RFC 5: {asserted_codes(expected) - known_codes}")
     for issue in expected.get("diagnostics", []):
         require(set(issue) == {"code", "severity"}, "diagnostic shape")
-        require(issue["severity"] in {"error", "warning"}, "unknown diagnostic severity")
+        require(issue["severity"] in {"error", "warning", "info"}, "unknown diagnostic severity")
     relative = path.relative_to(CASES)
     require(any(relative.match(glob) for globs in FAMILIES.values() for glob in globs), "unmapped enablement family")
     for pointer in expected.get("projected_fields", {}):

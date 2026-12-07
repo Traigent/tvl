@@ -379,11 +379,11 @@ def test_aggregate_bound_has_no_example_minimum():
 # --- severity flip --------------------------------------------------------------------------
 
 
-def test_blocks_promotion_false_turns_the_example_error_into_a_warning():
+def test_blocks_promotion_false_turns_the_example_error_into_info():
     doc = short_doc()
     req(doc, "R1")["blocks_promotion"] = False
     hit = find(issues_of(doc), "realization_too_few_examples")[0]
-    assert hit["severity"] == "warning"
+    assert hit["severity"] == "info"
     analysis = analyze_realizations(doc)
     row = next(r for r in analysis.rows if r["requirement"] == "R1")
     assert row["blocks"] == "false" and row["state"] == "too_few_examples"
@@ -404,7 +404,7 @@ def test_checker_rows_stay_errors_when_not_blocking():
     req(doc, "R4")["blocks_promotion"] = False
     del doc["realizations"][1]
     assert find(issues_of(doc), "checker_not_realized")[0]["severity"] == "error"
-    assert find(issues_of(doc), "requirement_not_realized")[0]["severity"] == "warning"
+    assert find(issues_of(doc), "requirement_not_realized")[0]["severity"] == "info"
 
 
 @pytest.mark.parametrize(
@@ -422,7 +422,7 @@ def test_rows_marked_e_or_w_follow_blocks_promotion(mutate, code):
     req(doc, "R4")["blocks_promotion"] = False
     mutate(doc)
     hits = [i for i in find(issues_of(doc), code) if i.get("requirement") == "R4"]
-    assert hits and all(h["severity"] == "warning" for h in hits)
+    assert hits and all(h["severity"] == "info" for h in hits)
 
 
 def test_reference_errors_stay_errors_when_not_blocking():
@@ -573,6 +573,35 @@ def test_cli_realizations_output_and_exit_code(path, report, code):
     result = _cli("--realizations", str(path))
     assert result.returncode == code, result.stderr
     assert result.stdout.rstrip("\n") == report
+
+
+def _validate_cli(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "tvl_tools.tvl_validate.cli", *args],
+        capture_output=True, text=True, cwd=ROOT, check=False,
+    )
+
+
+def test_non_blocking_finding_is_reported_not_refused(tmp_path):
+    import json
+
+    doc = short_doc()
+    req(doc, "R1")["blocks_promotion"] = False
+    path = tmp_path / "non-blocking.tvl.yml"
+    path.write_text(json.dumps(doc))
+    validated = _validate_cli(str(path))
+    assert validated.returncode == 0, validated.stdout + validated.stderr
+    assert "realization_too_few_examples" in validated.stdout + validated.stderr  # visible
+    report = _cli("--realizations", str(path))
+    assert report.returncode == 0, report.stderr
+    assert "too_few_examples" in report.stdout
+    assert "info   realization_too_few_examples" in report.stdout
+
+    req(doc, "R1")["blocks_promotion"] = True
+    path.write_text(json.dumps(doc))
+    refused = _validate_cli(str(path))
+    assert refused.returncode == 2, refused.stdout + refused.stderr
+    assert "realization_too_few_examples" in refused.stdout + refused.stderr
 
 
 def test_cli_realizations_json():

@@ -282,7 +282,7 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
         return req.get("blocks_promotion") is not False
 
     def eow(req: Dict[str, Any]) -> str:
-        return "error" if blocks(req) else "warning"
+        return "error" if blocks(req) else "info"
 
     def examples_of(z: Dict[str, Any]) -> Tuple[int, int]:
         ex = z.get("examples")

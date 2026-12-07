@@ -523,7 +523,7 @@ def test_ci_gate_evaluates_when_the_same_gap_is_non_blocking(tmp_path):
     path.write_text(json.dumps(doc))
     result = run_gate_cli(path, tmp_path, outcomes(R1_gate={"n": 14, "k": 0, "complete": True}))
     assert result.returncode == 0, result.stdout
-    assert "realization_too_few_examples" in result.stdout  # reported as a warning
+    assert "realization_too_few_examples" in result.stdout  # reported as info
     assert "Decision: Promote" in result.stdout
     assert "Non-blocking monitors not met" in result.stdout
 

@@ -1452,7 +1452,7 @@ A Requirement with at least one promotion-phase monitor, in a 1.8 module, is **r
 *   a `zero_tolerance` promotion monitor declares `decision.min_samples` (`realization_min_samples_required`).
 
 Otherwise the requirement is `requirement_not_realized`, naming the missing parts from the closed set `implementation`,
-`checker`, `examples`. These are errors when the requirement blocks promotion and warnings when `blocks_promotion` is `false`,
+`checker`, `examples`. These are errors when the requirement blocks promotion and `info` findings (reported, not refused) when `blocks_promotion` is `false`,
 except the three checker findings (`realization_missing_checker`, `realization_checker_mismatch`, `checker_not_realized`),
 which are always errors because the limit would be judged on the wrong check. Every checker of a `violation` predicate of a
 requirement with a promotion monitor must be named by some confirmed Realization (`checker_not_realized`); a checker used only
@@ -1644,7 +1644,7 @@ realizations:
 R1 needs 29 Holdout examples (table above) and has 14, so it is `too_few_examples`, and the module does not validate. Its
 monitor could never answer MET, even with no failures. R4 meets its declared `min_samples`. R6 needs only its implementation
 component. The exit status is 1 because R1 blocks promotion and is not `realized`. Setting `blocks_promotion: false` on R1
-turns the error into a warning and leaves R1 out of the join. The file `02-release-requirements-realized.tvl.yml` is the same
+turns the error into an `info` finding and leaves R1 out of the join. The file `02-release-requirements-realized.tvl.yml` is the same
 module with 29 Holdout examples for R1 (all requirements realized), and `03-release-gate-on-eval-set.tvl.yml` is the 1.8 twin
 of the 1.3 release-gate example.
 
