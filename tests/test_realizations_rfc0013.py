@@ -46,6 +46,7 @@ REALIZATION_CODES = {
     "evaluation_set_dataset_not_identifier",
     "runtime_zero_tolerance_checker_source",
     "holdout_not_sealed",
+    "realization_minimum_not_computable",
 }
 
 
@@ -624,3 +625,96 @@ def test_example_14_still_validates():
         capture_output=True, text=True, cwd=ROOT, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# --- exact minimum, no cap (RFC 0013 2.6) -----------------------------------------------------
+
+
+def _satisfies(theta: Fraction, confidence: Fraction, n: int) -> bool:
+    return (1 - theta) ** n <= 1 - confidence
+
+
+def test_minimum_has_no_cap_and_is_the_exact_smallest_n():
+    # beyond the old 262144 stop; (1 - theta)^n is checked with exact Fractions at n and n - 1
+    theta, confidence = Fraction("0.00001"), Fraction("0.95")
+    n = minimum_rate_bound_examples(theta, confidence)
+    assert n > 262_145
+    assert _satisfies(theta, confidence, n) and not _satisfies(theta, confidence, n - 1)
+
+
+def test_minimum_for_one_in_a_million_is_exact_and_fast():
+    import time
+
+    theta, confidence = Fraction("0.000001"), Fraction("0.95")
+    start = time.perf_counter()
+    n = minimum_rate_bound_examples(theta, confidence)
+    assert time.perf_counter() - start < 2.0
+    # The exact Fraction check of this n (true at n, false at n - 1) takes about 90 s, so it is run by hand;
+    # the 0.00001 test above carries the same check in the suite.
+    assert n == 2_995_731
+
+
+def test_minimum_is_exact_when_the_quotient_is_an_integer():
+    # (1/2)^3 = 1/8 exactly
+    assert minimum_rate_bound_examples(Fraction(1, 2), Fraction(7, 8)) == 3
+    assert minimum_rate_bound_examples(Fraction(1, 2), Fraction(3, 4)) == 2
+    assert minimum_rate_bound_examples(Fraction(1, 10**30), Fraction(99, 100)) > 10**30
+
+
+def test_holdout_262145_is_too_few_for_one_in_a_million():
+    doc = realized_doc()
+    doc["evaluation_set"]["holdout"]["examples"] = 3_000_000
+    req(doc, "R1")["max_rate"] = 0.000001
+    mon(doc, "R1_gate")["decision"]["confidence"] = 0.95
+    real(doc, "R1")["examples"]["holdout"] = 262_145
+    hit = find(issues_of(doc), "realization_too_few_examples")[0]
+    assert hit["minimum"] == 2_995_731 and hit["have"] == 262_145
+    real(doc, "R1")["examples"]["holdout"] = 2_995_731
+    assert not find(issues_of(doc), "realization_too_few_examples")
+
+
+# --- holdout and checker diagnostics agree with the report ---------------------------------------
+
+
+def _aggregate_no_holdout(doc):
+    del doc["evaluation_set"]["holdout"]
+
+
+@pytest.mark.parametrize("requirement", ["R1", "R4", "R6"])  # rate_bound, zero_tolerance, aggregate_bound
+def test_no_holdout_means_not_realized_with_examples_missing(requirement):
+    doc = realized_doc()
+    _aggregate_no_holdout(doc)
+    result = analyze_realizations(doc)
+    declared = [i for i in result.issues if i["code"] == "realization_holdout_not_declared"]
+    assert {i["requirement"] for i in declared} >= {requirement}
+    for issue in declared:
+        row = next(r for r in result.rows if r["requirement"] == issue["requirement"])
+        assert row["state"] == "not_realized"
+        assert "examples" in row["missing_part"].split(",")
+
+
+def test_no_holdout_emitted_without_a_realization_too():
+    doc = realized_doc()
+    _aggregate_no_holdout(doc)
+    doc["realizations"] = []
+    result = analyze_realizations(doc)
+    for issue in find(result.issues, "realization_holdout_not_declared"):
+        row = next(r for r in result.rows if r["requirement"] == issue["requirement"])
+        assert row["state"] == "not_realized" and "examples" in row["missing_part"].split(",")
+
+
+def test_holdout_not_sealed_is_independent_of_the_declaration():
+    doc = realized_doc()
+    _aggregate_no_holdout(doc)
+    codes = {i["code"] for i in issues_of(doc)}
+    assert {"realization_holdout_not_declared", "holdout_not_sealed"} <= codes
+    sealed = [i for i in find(issues_of(doc), "holdout_not_sealed")]
+    assert len(sealed) == len(doc["monitors"]) - len([m for m in doc["monitors"] if m.get("phase") != "promotion"])
+
+
+def test_checker_mismatch_is_reported_even_when_the_id_is_invalid():
+    doc = realized_doc()
+    req(doc, "R4")["violation"]["checker"] = "customer:M1"
+    real(doc, "R4")["checker"] = "bad"
+    codes = {i["code"] for i in issues_of(doc) if i.get("requirement") == "R4"}
+    assert {"realization_checker_mismatch", "realization_invalid_checker"} <= codes

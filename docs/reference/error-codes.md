@@ -1332,6 +1332,7 @@ when the requirement has `blocks_promotion` true (the default) and warnings when
 | `realization_missing_checker` | error | `checker` is absent on a checker-based requirement |
 | `realization_checker_mismatch` | error | `checker` differs from the checker of the requirement's `violation` predicate, or is present where the predicate decides each example |
 | `realization_too_few_examples` | E/W | the Holdout count is below the minimum of the evidence rule (RFC 0013 §2.6); the diagnostic carries `partition`, `have`, `minimum` and the monitor that sets the minimum |
+| `realization_minimum_not_computable` | error | the exact minimum of the evidence rule cannot be decided within the work limit; no number is guessed |
 | `realization_no_tuning_examples` | E/W | the tuning count is 0 or absent |
 | `realization_holdout_not_declared` | E/W | a requirement with a promotion monitor in a 1.8 module and no `evaluation_set.holdout` |
 | `realization_min_samples_required` | E/W | a `zero_tolerance` promotion monitor has no explicit `decision.min_samples` |

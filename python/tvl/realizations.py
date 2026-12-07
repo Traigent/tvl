@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -39,9 +40,6 @@ _CODE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*
 _DATASET_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,256}$")
 _CODE_IDENT_MAX = 128
 _REALIZATION_KEYS = {"name", "requirement", "status", "implementation", "checker", "examples"}
-# RFC-0013 open: the exact search for n* stops here; above it the minimum is reported as this
-# bound plus one, which can only make a module stricter, never accept one that is too small.
-_MIN_SEARCH_LIMIT = 262_144
 _CONFIDENCE_FOR_SUPPORT = Fraction(95, 100)
 
 
@@ -59,33 +57,50 @@ def _fraction(value: Any) -> Optional[Fraction]:
     return _to_exact_fraction(value)
 
 
-def minimum_rate_bound_examples(max_rate: Fraction, confidence: Fraction) -> Optional[int]:
-    """Smallest n with (1 - max_rate)^n <= 1 - confidence, in exact integer arithmetic (RFC 0013 2.6).
+class MinimumNotComputable(ArithmeticError):
+    """The exact minimum cannot be decided within the documented work limit (never a guessed number)."""
 
-    Returns None when the inputs are outside 0 < max_rate < 1 and 0 < confidence < 1. When the
-    answer exceeds the search limit the limit plus one is returned.
+
+# An exact power comparison is only needed when the logarithm estimate lies within _BORDER of an integer;
+# it is refused beyond this many bits of the larger operand (about 16 MiB).
+_EXACT_POWER_BIT_LIMIT = 1 << 27
+_BORDER_DECIMAL = Decimal("1e-20")
+
+
+def minimum_rate_bound_examples(max_rate: Fraction, confidence: Fraction) -> Optional[int]:
+    """Smallest n with (1 - max_rate)^n <= 1 - confidence, exactly (RFC 0013 2.6).
+
+    n* = ceil(ln(1 - confidence) / ln(1 - max_rate)). The quotient is bounded with correctly rounded
+    decimal logarithms at a precision chosen from the sizes of the inputs; when it is farther than
+    1e-20 from an integer, the ceiling is certain. Otherwise the neighbouring candidate is decided by
+    an exact integer comparison. Returns None outside 0 < max_rate < 1 and 0 < confidence < 1; raises
+    MinimumNotComputable if the exact comparison would exceed the work limit. No floats are involved.
     """
     if not (0 < max_rate < 1 and 0 < confidence < 1):
         return None
     alpha = 1 - confidence
     keep = 1 - max_rate
-    # (keep.num/keep.den)^n <= alpha.num/alpha.den  <=>  keep.num^n * alpha.den <= alpha.num * keep.den^n
+
     def holds(n: int) -> bool:
+        # (keep.num/keep.den)^n <= alpha.num/alpha.den  <=>  keep.num^n * alpha.den <= alpha.num * keep.den^n
+        if n * max(keep.denominator.bit_length(), alpha.denominator.bit_length()) > _EXACT_POWER_BIT_LIMIT:
+            raise MinimumNotComputable("the exact minimum needs a power comparison beyond the work limit")
         return keep.numerator**n * alpha.denominator <= alpha.numerator * keep.denominator**n
 
-    high = 1
-    while not holds(high):
-        if high >= _MIN_SEARCH_LIMIT:
-            return _MIN_SEARCH_LIMIT + 1
-        high *= 2
-    low = high // 2 + 1 if high > 1 else 1
-    while low < high:
-        mid = (low + high) // 2
-        if holds(mid):
-            high = mid
-        else:
-            low = mid + 1
-    return low
+    digits = max(len(str(v)) for v in (alpha.numerator, alpha.denominator, keep.numerator, keep.denominator))
+    with localcontext() as ctx:
+        ctx.prec = 60 + 4 * digits
+        log_alpha = Decimal(alpha.numerator).ln() - Decimal(alpha.denominator).ln()
+        log_keep = Decimal(keep.numerator).ln() - Decimal(keep.denominator).ln()
+        quotient = log_alpha / log_keep
+        nearest = int(quotient.to_integral_value())
+        gap = abs(quotient - nearest)
+        estimate = int(quotient.to_integral_value(rounding="ROUND_CEILING"))
+    if gap > _BORDER_DECIMAL:
+        return max(estimate, 1)
+    # within 1e-20 of an integer k: the minimum is k or k + 1 (k >= 1 because alpha < 1)
+    k = max(nearest, 1)
+    return k if holds(k) else k + 1
 
 
 def zero_tolerance_support_percent(clean_examples: int, confidence: Fraction = _CONFIDENCE_FOR_SUPPORT) -> int:
@@ -371,6 +386,7 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
 
     # rows, realized rule and evidence rule, per requirement (2.5, 2.6)
     inventory: List[Tuple[str, str, int]] = []
+    no_holdout_rows: List[Row] = []
     for ridx, req in reqs:
         name = req["name"]
         form = _form(req)
@@ -409,8 +425,16 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
         minimum: Optional[int] = None
         setter: Optional[str] = None
         if needs and form in ("checker", "predicate"):
-            for _, mon in monitors:
-                value = _monitor_minimum(req, mon)
+            for mi, mon in monitors:
+                try:
+                    value = _monitor_minimum(req, mon)
+                except MinimumNotComputable:
+                    issues.append(_issue(
+                        "realization_minimum_not_computable",
+                        "the smallest holdout size for this monitor cannot be computed exactly within the work limit",
+                        ["monitors", mi], "error", requirement=name, missing_part=["examples"],
+                    ))
+                    continue
                 if value is not None and (minimum is None or value > minimum):
                     minimum, setter = value, mon.get("name")
             if minimum is not None:
@@ -422,19 +446,19 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
         sev = eow(req)
         rpath: List[Any] = ["requirements", ridx]
         if not holdout_declared:
+            no_holdout_rows.append(row)
             issues.append(_issue(
                 "realization_holdout_not_declared",
                 "a requirement with a promotion monitor needs evaluation_set.holdout in a 1.8 module",
                 rpath, sev, requirement=name, missing_part=["examples"],
             ))
-        else:
-            for midx, mon in monitors:
-                if holdout.get("sealed") is not True:
-                    issues.append(_issue(
-                        "holdout_not_sealed",
-                        "the holdout is not declared sealed: it must be fixed before any search",
-                        ["monitors", midx], "warning", requirement=name, missing_part=[],
-                    ))
+        for midx, mon in monitors:
+            if holdout is None or holdout.get("sealed") is not True:
+                issues.append(_issue(
+                    "holdout_not_sealed",
+                    "the holdout is not declared sealed: it must be fixed before any search",
+                    ["monitors", midx], "warning", requirement=name, missing_part=[],
+                ))
         if req.get("kind") == "zero_tolerance":
             for midx, mon in monitors:
                 decision = mon.get("decision")
@@ -487,11 +511,10 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
                 ))
             elif actual != expected:
                 missing.add("checker")
-                if _checker_ok(actual):
-                    issues.append(_issue(
-                        "realization_checker_mismatch", "checker differs from the checker of the requirement's violation predicate",
-                        zpath + ["checker"], "error", requirement=name, missing_part=["checker"],
-                    ))
+                issues.append(_issue(
+                    "realization_checker_mismatch", "checker differs from the checker of the requirement's violation predicate",
+                    zpath + ["checker"], "error", requirement=name, missing_part=["checker"],
+                ))
         elif form == "predicate" and "checker" in z:
             missing.add("checker")
             issues.append(_issue(
@@ -525,6 +548,13 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
             row["state"] = "too_few_examples"
         else:
             row["state"] = "not_realized"
+
+    # a requirement without a declared Holdout is never realized, whatever its limit form (2.3)
+    for row in no_holdout_rows:
+        parts = set(row["missing_parts"]) | {"examples"}
+        row["missing_parts"] = [p for p in PARTS if p in parts]
+        row["missing_part"] = ",".join(row["missing_parts"])
+        row["state"] = "not_realized"
 
     # checker inventory (2.5)
     if applies:

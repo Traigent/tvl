@@ -194,6 +194,7 @@ the requirement states the Metric. Examples are required for every requirement e
 | `realization_missing_checker` | E | `checker` absent on a checker-based requirement |
 | `realization_checker_mismatch` | E | `checker` differs from the checker of the requirement's `violation` predicate, or is present where the predicate has none |
 | `realization_too_few_examples` | E/W | Holdout count is below the minimum of §2.6; the message names `have`, `minimum`, the partition and the monitor that sets the minimum |
+| `realization_minimum_not_computable` | E | the exact minimum of §2.6 cannot be decided within the documented work limit (a power comparison above 2^27 bits, needed only when n* lies within 1e-20 of an integer); no number is guessed |
 | `realization_no_tuning_examples` | E/W | tuning count is 0 or absent |
 | `realization_holdout_not_declared` | E/W | a requirement with a promotion monitor in a 1.8 module and no `evaluation_set.holdout`; `missing_part=examples` |
 | `realization_min_samples_required` | E/W | a `zero_tolerance` promotion monitor has no explicit `decision.min_samples` (§2.6) |
