@@ -157,13 +157,12 @@
     "compile": "tsc -p ./",
     "test": "npm run compile && node --test test/*.test.js",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package",
-    "publish": "vsce publish"
+    "package": "npx --yes @vscode/vsce@4.1.1 package",
+    "publish": "npx --yes @vscode/vsce@4.1.1 publish"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
     "@types/vscode": "~1.146.0",
-    "@vscode/vsce": "^4.1.1",
     "typescript": "^5.3.0"
   },
   "overrides": {

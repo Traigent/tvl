@@ -26,7 +26,7 @@ cp ../editor_shared/vscode/language-configuration.json language-configuration.js
    cd vscode-tvl
    npm ci
    npm run compile
-   npx vsce package
+   npx --yes @vscode/vsce@4.1.1 package
    ```
 
    This writes `tvl-<version>.vsix` into `vscode-tvl/`.
