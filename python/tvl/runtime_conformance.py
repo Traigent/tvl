@@ -513,6 +513,7 @@ _ALLOWED_EXPECTED_KEYS_BY_KIND.update({
 LANGUAGE_FAMILY_GLOBS["language/persistence"] = ("persistence/*.yml",)
 LANGUAGE_FAMILY_GLOBS["language/aggregate"] = ("aggregate/*.yml",)
 LANGUAGE_FAMILY_GLOBS["language/aggregate_report"] = ("aggregate_report/*.yml",)
+LANGUAGE_FAMILY_GLOBS["language/realizations"] = ("realizations/*.yml",)
 
 
 def _subset(expected: Any, actual: Any, where: str = "") -> None:
