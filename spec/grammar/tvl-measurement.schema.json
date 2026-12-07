@@ -62,12 +62,12 @@
           },
           {
             "type": "object",
-            "description": "TVL 1.8 (RFC 0013): outcome of a promotion aggregate_bound monitor over the gate set. sum is an exact decimal string; mean compares sum with bound * n.",
+            "description": "TVL 1.8 (RFC 0013): outcome of a promotion aggregate_bound monitor over the gate set. sum is an exact decimal string; mean compares sum with bound * n. A string that is not a valid exact decimal passes the schema and the gate reports UNKNOWN(aggregate_precision_limit).",
             "additionalProperties": false,
             "required": ["n", "sum", "complete"],
             "properties": {
               "n": { "type": "integer", "minimum": 0 },
-              "sum": { "type": "string", "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$" },
+              "sum": { "type": "string" },
               "complete": { "type": "boolean" }
             }
           }

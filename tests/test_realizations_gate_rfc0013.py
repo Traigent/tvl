@@ -329,8 +329,8 @@ def test_schema_admits_the_aggregate_outcome_and_keeps_the_count_shape():
     assert ok({"n": 0, "sum": "0", "complete": False})
     assert ok({"n": 40, "sum": "9" * 300, "complete": True})  # an overlong sum reaches the gate
     assert not ok({"n": 40, "sum": 1.9, "complete": True})
-    assert not ok({"n": 40, "sum": "1e3", "complete": True})
-    assert not ok({"n": 40, "sum": "-1", "complete": True})
+    assert ok({"n": 40, "sum": "1e3", "complete": True})  # a malformed encoding reaches the evaluator (RFC 0013 2.2(2))
+    assert ok({"n": 40, "sum": "-1", "complete": True})
     assert not ok({"n": 40, "sum": "1.9"})
     assert not ok({"n": 40, "sum": "1.9", "complete": True, "k": 0})
     assert not ok({"n": 40, "sum": "1.9", "complete": True, "u": 0})
@@ -556,3 +556,20 @@ def test_twin_of_example_14_is_realized_and_valid():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "not_realized" not in result.stdout and "too_few_examples" not in result.stdout
+
+
+def test_malformed_aggregate_sum_reaches_the_gate_as_precision_limit():
+    # RFC 0013 2.2(2): the bundle passes schema validation; the evaluator answers UNKNOWN, not a conversion error.
+    doc = module()
+    malformed = outcomes(R6_gate={"n": 1, "sum": "1e3", "complete": True})
+    decision, evidence = gate(doc, malformed)
+    assert decision == "NoDecision"
+    assert evidence["promotion_monitors"]["R6_gate"]["reason"] == "aggregate_precision_limit"
+    # a non-string sum is still a schema error
+    assert list(measurement_validator().iter_errors(bundle(outcomes(R6_gate={"n": 1, "sum": 1000, "complete": True}))))
+    # the old {n, k, complete} shape is unchanged and does not match the new branch
+    v = measurement_validator()
+    base = {"objective_values": CANDIDATE_QUALITY}
+    assert not list(v.iter_errors({**base, "monitor_outcomes": {"R1_gate": {"n": 29, "k": 0, "complete": True}}}))
+    assert list(v.iter_errors({**base, "monitor_outcomes": {"R1_gate": {"n": 29, "k": "0", "complete": True}}}))
+    assert list(v.iter_errors({**base, "monitor_outcomes": {"R6_gate": {"n": 1, "sum": "1", "k": 0, "complete": True}}}))
