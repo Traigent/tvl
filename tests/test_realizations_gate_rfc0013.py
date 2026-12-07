@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
-from jsonschema import Draft202012Validator
 
 from tvl.canonical import RuntimeClosedError
 from tvl.lints import lint_module
