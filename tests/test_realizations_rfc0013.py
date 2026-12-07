@@ -718,3 +718,28 @@ def test_checker_mismatch_is_reported_even_when_the_id_is_invalid():
     real(doc, "R4")["checker"] = "bad"
     codes = {i["code"] for i in issues_of(doc) if i.get("requirement") == "R4"}
     assert {"realization_checker_mismatch", "realization_invalid_checker"} <= codes
+
+
+def test_sealed_warning_covers_a_monitor_whose_requirement_is_unknown():
+    doc = realized_doc()
+    del doc["evaluation_set"]["holdout"]
+    doc["monitors"].append({"name": "ghost_gate", "requirement": "R99", "phase": "promotion",
+                            "evidence": {"source": "evaluation_set"},
+                            "decision": {"method": "exact_count_v1", "min_samples": 5}})
+    codes = [i["code"] for i in issues_of(doc)]
+    sealed = [i for i in find(issues_of(doc), "holdout_not_sealed") if i["path"] == ["monitors", len(doc["monitors"]) - 1]]
+    assert len(sealed) == 1 and sealed[0]["requirement"] == "R99", codes
+
+
+def test_checker_mismatch_is_reported_for_a_stale_realization():
+    doc = realized_doc()
+    z = real(doc, "R4")
+    own = req(doc, "R4")["violation"]["checker"]
+    z["status"] = "stale"
+    z["checker"] = "bad"
+    codes = [i["code"] for i in issues_of(doc)]
+    assert "realization_invalid_checker" in codes and "realization_checker_mismatch" in codes
+    z["checker"] = "customer:M2"
+    assert find(issues_of(doc), "realization_checker_mismatch")
+    z["checker"] = own
+    assert not find(issues_of(doc), "realization_checker_mismatch")

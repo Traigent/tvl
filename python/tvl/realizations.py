@@ -361,6 +361,12 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
             checker = z.get("checker")
             if "checker" in z and not _checker_ok(checker):
                 issues.append(_issue("realization_invalid_checker", "checker must be a catalogue id or customer:<ident>", base + ["checker"], "error", requirement=rname if isinstance(rname, str) else None))
+            if (req is not None and _form(req) == "checker" and isinstance(req.get("violation"), dict)
+                    and z.get("checker") is not None and z.get("checker") != req["violation"].get("checker")):
+                issues.append(_issue(
+                    "realization_checker_mismatch", "checker differs from the checker of the requirement's violation predicate",
+                    base + ["checker"], "error", requirement=rname, missing_part=["checker"],
+                ))
             examples = z.get("examples")
             if "examples" in z:
                 if not isinstance(examples, dict) or set(examples) - {"tuning", "holdout"} or any(not _is_count(v) for v in examples.values()):
@@ -383,6 +389,20 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
                             f"{key} must be absent on an aggregate_bound requirement; its Metric is aggregate.metric",
                             base + [key], "error", requirement=rname, missing_part=[],
                         ))
+
+    # sealed warning: one per promotion monitor, whether or not its requirement resolves (2.5)
+    if applies and (holdout is None or holdout.get("sealed") is not True):
+        all_monitors = doc.get("monitors")
+        for midx, mon in enumerate(all_monitors if isinstance(all_monitors, list) else []):
+            if isinstance(mon, dict) and mon.get("phase") == "promotion":
+                mreq = mon.get("requirement")
+                issues.append(_issue(
+                    "holdout_not_sealed",
+                    "the holdout is not declared sealed: it must be fixed before any search",
+                    ["monitors", midx], "warning",
+                    requirement=mreq if isinstance(mreq, str) else mon.get("name") if isinstance(mon.get("name"), str) else None,
+                    missing_part=[],
+                ))
 
     # rows, realized rule and evidence rule, per requirement (2.5, 2.6)
     inventory: List[Tuple[str, str, int]] = []
@@ -452,13 +472,6 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
                 "a requirement with a promotion monitor needs evaluation_set.holdout in a 1.8 module",
                 rpath, sev, requirement=name, missing_part=["examples"],
             ))
-        for midx, mon in monitors:
-            if holdout is None or holdout.get("sealed") is not True:
-                issues.append(_issue(
-                    "holdout_not_sealed",
-                    "the holdout is not declared sealed: it must be fixed before any search",
-                    ["monitors", midx], "warning", requirement=name, missing_part=[],
-                ))
         if req.get("kind") == "zero_tolerance":
             for midx, mon in monitors:
                 decision = mon.get("decision")
@@ -510,11 +523,7 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
                     zpath + ["checker"], "error", requirement=name, missing_part=["checker"],
                 ))
             elif actual != expected:
-                missing.add("checker")
-                issues.append(_issue(
-                    "realization_checker_mismatch", "checker differs from the checker of the requirement's violation predicate",
-                    zpath + ["checker"], "error", requirement=name, missing_part=["checker"],
-                ))
+                missing.add("checker")  # mismatch itself is reported in the per-Realization pass
         elif form == "predicate" and "checker" in z:
             missing.add("checker")
             issues.append(_issue(
