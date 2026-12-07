@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- TVL 1.8, static side of RFC 0013 (Requirements and Realizations, accepted 2026-12-07): the root `realizations` section (`RealizationDecl`, `ImplementationRef`, `RealizationExamples`), `blocks_promotion` on requirements, the `latency_ms` aggregate metric, and the `evaluation_set` keys `version`, `examples` and `holdout` (`dataset`, `seed`, `digest`, `examples`, `sealed`). A checker predicate is allowed as the `violation` of a `zero_tolerance` requirement, and a promotion-phase `aggregate_bound` monitor on `evaluation_set` with `exact_aggregate_v1` is accepted statically; the gate meaning of both is not part of this change. Version-gated: a module using them must declare `tvl_version: "1.8"` (`declared_version_below_constructs` otherwise).
+- New lint codes: `requirement_not_realized`, `realization_missing_implementation`, `realization_missing_checker`, `realization_checker_mismatch`, `realization_too_few_examples`, `realization_no_tuning_examples`, `realization_holdout_not_declared`, `realization_min_samples_required`, `checker_not_realized`, `realization_unknown_requirement`, `realization_duplicate`, `realization_duplicate_name`, `realization_unknown_variable`, `realization_invalid_code_ident`, `realization_invalid_checker`, `realization_examples_exceed_partition`, `realization_unexpected_examples`, `evaluation_set_dataset_not_identifier`, `runtime_zero_tolerance_checker_source`, `holdout_not_sealed`. The minimum number of Holdout examples for a `rate_bound` promotion monitor is computed in exact rational arithmetic.
+- `tvl-lint --realizations <module>` prints one row per requirement (state `realized`, `not_realized`, `too_few_examples` or `-`) and exits 1 when a blocking requirement is not realized. The row computation lives in `tvl.realizations` and is shared with the lint.
+- Examples `spec/examples/realizations-1.8/` and conformance family `realizations`.
+
 ## [1.6.1] - 2026-11-21
 
 ### Fixed
