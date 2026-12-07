@@ -555,6 +555,23 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
     return analysis
 
 
+def realized_holdout_counts(doc: Dict[str, Any]) -> Dict[str, int]:
+    """Holdout count of every realized, non-metered requirement of a 1.8 module (RFC 0013 2.7).
+
+    The gate binds the ``n`` of each promotion monitor of these requirements to the count. A
+    metered (``aggregate_bound``) requirement has no examples and is absent from the result, as is
+    every requirement whose state is not ``realized``. Modules below 1.8 give an empty result.
+    """
+    analysis = analyze_realizations(doc)
+    if not analysis.applies:
+        return {}
+    return {
+        row["requirement"]: row["holdout"]
+        for row in analysis.rows
+        if row["state"] == "realized" and _is_int(row["holdout"])
+    }
+
+
 def format_report(analysis: RealizationAnalysis) -> str:
     """Render the text report of ``tvl-lint --realizations`` (RFC 0013 2.5, 2.10)."""
     lines: List[str] = []
