@@ -430,7 +430,7 @@ def test_the_limit_and_the_stated_rates_are_printed_exactly(theta, limit, good, 
 
 
 def test_zero_tolerance_best_bound_at_8_12_and_22_clean_examples():
-    req, mon = zero_tolerance(8)
+    zero_tolerance(8)
     got = {n: fmt_tenths(upper_bound_tenths(n, 0, Fraction(95, 100))) for n in (8, 12, 22)}
     assert got == {8: "31.3%", 12: "22.1%", 22: "12.8%"}
 
