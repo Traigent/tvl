@@ -12,17 +12,18 @@ testing the binomial tail at each candidate, so no floating point is involved.
 
 from __future__ import annotations
 
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_CEILING, ROUND_FLOOR, Context, Decimal, localcontext
 from fractions import Fraction
 from functools import lru_cache
 from math import comb
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .canonical import RuntimeClosedError, to_fraction
 from .promotion_monitor import evaluate_promotion_monitor
 
 VERDICTS = ("met", "not_met", "design_too_small", "not_shown")
-# Numbers are derived only for counts up to this size; larger counts keep their verdict and print "-".
-DERIVED_N_LIMIT = 2000
+_CTX = Context(prec=100, Emax=MAX_EMAX, Emin=MIN_EMIN)
+_GUARD = Decimal(10) ** -30
 # The search for the smallest n that reaches the planning target stops here.
 PLANNING_N_LIMIT = 700
 PLANNING_TARGET = Fraction(8, 10)
@@ -141,16 +142,79 @@ def _cdf(n: int, k: int, p: Fraction) -> Fraction:
     return Fraction(total, b**n)
 
 
+def _dec(value: Fraction) -> Decimal:
+    with localcontext(_CTX):
+        return Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def _cmp(value: Decimal, threshold: Fraction, exact: Callable[[], Fraction]) -> int:
+    """Sign of (value - threshold). ``value`` is a 100-digit approximation; when it lies within a guard band of the
+    threshold the comparison is repeated in exact rational arithmetic, so the answer is always exact."""
+    t = _dec(threshold)
+    with localcontext(_CTX):
+        diff = value - t
+        guard = _GUARD * min(t, 1 - t) if 0 < t < 1 else _GUARD
+        if abs(diff) > guard:
+            return 1 if diff > 0 else -1
+    e = exact()
+    return (e > threshold) - (e < threshold)
+
+
+def _cdf_dec(n: int, k: int, p: Fraction) -> Decimal:
+    """P[Bin(n, p) <= k] to about 90 significant digits (a sum of k + 1 terms)."""
+    if k < 0 or p >= 1 and k < n:
+        return Decimal(0)
+    if k >= n or p <= 0:
+        return Decimal(1)
+    with localcontext(_CTX):
+        pd = _dec(p)
+        q = 1 - pd
+        term = q**n
+        total = term
+        ratio = pd / q
+        for i in range(k):
+            term = term * (n - i) / (i + 1) * ratio
+            total += term
+        return total
+
+
+def _upper_tenths_no_failure(n: int, confidence: Fraction) -> int:
+    """Smallest t with (1 - t/1000)^n <= 1 - confidence: a closed form, checked with integer powers near a boundary."""
+    r = 1 - confidence
+    with localcontext(_CTX):
+        y = (1 - (_dec(r).ln() / n).exp()) * 1000
+        nearest = int(y.to_integral_value())
+        t = int(y.to_integral_value(rounding=ROUND_CEILING))
+        near = abs(y - nearest) < _GUARD
+    if not near:
+        return min(max(t, 0), 1000)
+
+    def holds(candidate: int) -> bool:
+        return (1000 - candidate) ** n * r.denominator <= r.numerator * 1000**n
+
+    t = min(max(nearest, 0), 1000)
+    if holds(t):
+        while t > 0 and holds(t - 1):
+            t -= 1
+    else:
+        while t < 1000 and not holds(t):
+            t += 1
+    return t
+
+
 def upper_bound_tenths(n: int, k: int, confidence: Fraction) -> Optional[int]:
     """Exact one-sided upper bound on the failure rate, rounded up to 0.1 pp, as tenths of a percent."""
-    if n < 1 or not 0 <= k <= n:
+    if n < 0 or not 0 <= k <= n:
         return None
     if k >= n:
         return 1000
+    if k == 0:
+        return _upper_tenths_no_failure(n, confidence)
     lo, hi = 0, 1000  # the smallest t with P[Bin(n, t/1000) <= k] <= 1 - confidence
     while lo < hi:
         mid = (lo + hi) // 2
-        if _cdf(n, k, Fraction(mid, 1000)) <= 1 - confidence:
+        p = Fraction(mid, 1000)
+        if _cmp(_cdf_dec(n, k, p), 1 - confidence, lambda: _cdf(n, k, p)) <= 0:
             hi = mid
         else:
             lo = mid + 1
@@ -159,18 +223,95 @@ def upper_bound_tenths(n: int, k: int, confidence: Fraction) -> Optional[int]:
 
 def lower_bound_tenths(n: int, k: int, budget: Fraction) -> Optional[int]:
     """Exact one-sided lower bound on the failure rate, rounded down to 0.1 pp, as tenths of a percent."""
-    if n < 1 or not 0 <= k <= n:
+    if n < 0 or not 0 <= k <= n:
         return None
     if k == 0:
         return 0
-    lo, hi = 0, 1000  # the largest t with P[Bin(n, t/1000) >= k] <= budget
+    lo, hi = 0, 1000  # the largest t with P[Bin(n, t/1000) >= k] <= budget, i.e. P[Bin <= k - 1] >= 1 - budget
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if 1 - _cdf(n, k - 1, Fraction(mid, 1000)) <= budget:
+        p = Fraction(mid, 1000)
+        if _cmp(_cdf_dec(n, k - 1, p), 1 - budget, lambda: _cdf(n, k - 1, p)) >= 0:
             lo = mid
         else:
             hi = mid - 1
     return lo
+
+
+def met_max(req: Mapping_, mon: Mapping_, n: int) -> Optional[int]:
+    """Largest k for which the monitor answers MET, or -1 when none does (None: no such monitor).
+
+    The MET set is always {0, ..., K}: the lower tail P[Bin(n, theta) <= k] grows with k, and the breach test
+    (k >= 1 and P[Bin(n, theta) >= k] < alpha, checked first) fails from some k on. So K is found by walking up
+    from k = 0 and stopping at the first k that is not MET; ``met_set`` is the same set found by asking the monitor
+    for every k, and the tests compare the two.
+    """
+    kind = req.get("kind")
+    m = _min_samples(mon)
+    if kind == "zero_tolerance":
+        return 0 if n >= m else -1
+    if kind != "rate_bound":
+        return None
+    decision = _decision(mon)
+    theta, conf, budget = _frac(req.get("max_rate")), _frac(decision.get("confidence")), _frac(decision.get("false_alarm_budget"))
+    if theta is None or conf is None or budget is None or not (0 < theta < 1 and 0 < conf < 1 and 0 < budget < 1):
+        return None
+    if n < m:
+        return -1
+    met_limit, breach_limit = 1 - conf, 1 - budget
+    best = -1
+    with localcontext(_CTX):
+        td = _dec(theta)
+        q = 1 - td
+        ratio = td / q
+        term = q**n
+        cdf = term
+        previous = Decimal(0)
+        k = 0
+        while k < n:
+            if _cmp(cdf, met_limit, lambda: _cdf(n, k, theta)) > 0:
+                break
+            if k >= 1 and _cmp(previous, breach_limit, lambda: _cdf(n, k - 1, theta)) > 0:
+                break
+            best = k
+            previous = cdf
+            term = term * (n - k) / (k + 1) * ratio
+            cdf = cdf + term
+            k += 1
+    return best
+
+
+def _joint_max(req: Mapping_, mons: Sequence[Mapping_], n: int) -> Optional[int]:
+    maxima = [met_max(req, mon, n) for mon in mons]
+    if not maxima or any(v is None for v in maxima):
+        return None
+    return min(maxima)  # type: ignore[type-var]
+
+
+def chance_tenths(req: Mapping_, mons: Sequence[Mapping_], n: int, p: Fraction) -> Optional[int]:
+    """The chance that every monitor answers MET at true rate p, in tenths of a percent (nearest, ties up)."""
+    top = _joint_max(req, mons, n)
+    if top is None:
+        return None
+    if top < 0:
+        return 0
+    value = _cdf_dec(n, top, p)
+    with localcontext(_CTX):
+        scaled = value * 1000 + Decimal("0.5")
+        floor = scaled.to_integral_value(rounding=ROUND_FLOOR)
+        frac = scaled - floor
+        if _GUARD < frac < 1 - _GUARD:
+            return int(floor)
+    return _tenths(_cdf(n, top, p))
+
+
+def chance_at_least(req: Mapping_, mons: Sequence[Mapping_], n: int, p: Fraction, threshold: Fraction) -> Optional[bool]:
+    top = _joint_max(req, mons, n)
+    if top is None:
+        return None
+    if top < 0:
+        return False
+    return _cmp(_cdf_dec(n, top, p), threshold, lambda: _cdf(n, top, p)) >= 0
 
 
 def pass_chance(req: Mapping_, mon: Mapping_, n: int, p: Fraction) -> Optional[Fraction]:
@@ -225,37 +366,62 @@ def fmt_tenths(t: Optional[int]) -> str:
     return "-" if t is None else f"{t // 10}.{t % 10}%"
 
 
+def exact_percent(value: Fraction, one_decimal: bool) -> str:
+    """The exact percentage of a fraction, with no rounding.
+
+    The decimal expansion is as short as it can be; with ``one_decimal`` a whole number keeps one digit (10.0),
+    and without it does not (5). A value with no finite decimal expansion prints as a ratio of integers.
+    """
+    v = value * 100
+    num, den = v.numerator, v.denominator
+    scale = 0
+    while 10**scale % den:
+        scale += 1
+        if scale > 64:
+            return f"{num}/{den}"
+    whole, frac = divmod(num * 10**scale // den, 10**scale)
+    text = f"{whole}.{frac:0{scale}d}" if scale else str(whole)
+    return text + ".0" if one_decimal and not scale else text
+
+
 def fmt_chance(chance: Optional[Fraction], rate: Fraction) -> str:
     if chance is None:
         return "-"
-    label = f"{float(rate * 100):g}"
-    return f"{fmt_tenths(_tenths(chance))}@{label}%"
+    return f"{fmt_tenths(_tenths(chance))}@{exact_percent(rate, False)}%"
 
 
 def fmt_limit(req: Mapping_) -> str:
     if req.get("kind") == "zero_tolerance":
         return "0"
     theta = _frac(req.get("max_rate")) if req.get("kind") == "rate_bound" else None
-    return "-" if theta is None else fmt_tenths(_tenths(theta))
+    return "-" if theta is None else exact_percent(theta, True) + "%"
+
+
+def _chances(req: Mapping_, mons: Sequence[Mapping_], n: Optional[int]) -> Tuple[str, str]:
+    rates = stated_rates(req)
+    if rates is None or n is None or n < 0:
+        return "-", "-"
+    out = []
+    for p in rates:
+        t = chance_tenths(req, mons, n, p)
+        out.append("-" if t is None else f"{fmt_tenths(t)}@{exact_percent(p, False)}%")
+    return out[0], out[1]
 
 
 def chances_text(req: Mapping_, mon: Mapping_, n: Optional[int]) -> Tuple[str, str]:
-    """(pass_good, pass_limit) for one monitor at n examples, or ("-", "-")."""
-    rates = stated_rates(req)
-    if rates is None or n is None or not 0 <= n <= DERIVED_N_LIMIT:
-        return "-", "-"
-    return tuple(fmt_chance(pass_chance(req, mon, n, p), p) for p in rates)  # type: ignore[return-value]
+    """(pass_good, pass_limit) for one monitor at n examples; ("-", "-") only where no chance applies."""
+    return _chances(req, [mon], n)
 
 
 def joint_chances_text(req: Mapping_, mons: Sequence[Mapping_], n: Optional[int]) -> Tuple[str, str]:
-    rates = stated_rates(req)
-    if rates is None or n is None or not 0 <= n <= DERIVED_N_LIMIT:
-        return "-", "-"
-    return tuple(fmt_chance(joint_pass_chance(req, mons, n, p), p) for p in rates)  # type: ignore[return-value]
+    return _chances(req, mons, n)
 
 
 def smallest_n_reaching(req: Mapping_, mons: Sequence[Mapping_], start: int) -> Optional[int]:
-    """Smallest n >= start whose pass chance at the good rate is at least 80 % (not monotone in n: promises nothing beyond)."""
+    """Smallest n >= start (up to PLANNING_N_LIMIT) whose pass chance at the good rate is at least 80 %.
+
+    The chance is not monotone in n, so a found n promises nothing for larger counts.
+    """
     rates = stated_rates(req)
     if rates is None:
         return None
@@ -263,8 +429,7 @@ def smallest_n_reaching(req: Mapping_, mons: Sequence[Mapping_], start: int) -> 
 
     try:
         for n in range(max(start, 1), PLANNING_N_LIMIT + 1):
-            chance = joint_pass_chance(req, mons, n, rates[0]) if len(mons) > 1 else pass_chance(req, mons[0], n, rates[0])
-            if chance is not None and chance >= PLANNING_TARGET:
+            if chance_at_least(req, mons, n, rates[0], PLANNING_TARGET):
                 return n
     finally:
         binomial_cdf_exact.cache_clear()
@@ -274,7 +439,7 @@ def smallest_n_reaching(req: Mapping_, mons: Sequence[Mapping_], start: int) -> 
 def best_bound_text(req: Mapping_, mon: Mapping_, n: Optional[int]) -> str:
     """Upper bound if every one of n examples passes, rounded up to 0.1 pp."""
     params = bound_parameters(req, mon)
-    if params is None or n is None or not 1 <= n <= DERIVED_N_LIMIT:
+    if params is None or n is None or n < 0:
         return "-"
     return fmt_tenths(upper_bound_tenths(n, 0, params[0]))
 
@@ -311,7 +476,7 @@ def monitor_report(req: Optional[Mapping_], mon: Mapping_, result: Mapping_) -> 
     minimum = monitor_minimum(req, mon)
     upper = lower = "-"
     params = bound_parameters(req, mon)
-    if params is not None and n is not None and k is not None and 1 <= n <= DERIVED_N_LIMIT and k <= n:
+    if params is not None and n is not None and k is not None and k <= n:
         upper = fmt_tenths(upper_bound_tenths(n, k, params[0]))
         lower = fmt_tenths(lower_bound_tenths(n, k, params[1]))
     good, limit = chances_text(req, mon, n)
@@ -376,45 +541,46 @@ def render_table(table: Sequence[Sequence[str]]) -> str:
     return "\n".join("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(r)).rstrip() for r in table)
 
 
-def _pct(value: Fraction) -> str:
-    return f"{float(value * 100):g}"
-
-
 def planning_note(name: str, req: Mapping_, mons: Sequence[Tuple[Mapping_, Optional[int]]], n: int) -> Optional[str]:
     """One note line for a Requirement whose chance of passing at the good rate is below 80 %, else None.
 
     ``mons`` holds each promotion monitor with its minimum. The bound printed is that of the monitor with the largest minimum.
+    A search for a larger count that reaches 80 % stops at PLANNING_N_LIMIT, and the note says so in words.
     """
     rates = stated_rates(req)
-    if rates is None or not 1 <= n <= DERIVED_N_LIMIT or not mons:
+    if rates is None or n < 0 or not mons:
         return None
     monitors = [m for m, _ in mons]
-    good_rate = rates[0]
-    chance = joint_pass_chance(req, monitors, n, good_rate) if len(monitors) > 1 else pass_chance(req, monitors[0], n, good_rate)
-    if chance is None or chance >= PLANNING_TARGET:
+    good = rates[0]
+    if chance_at_least(req, monitors, n, good, PLANNING_TARGET) is not False:
         return None
     setter, minimum = max(mons, key=lambda pair: -1 if pair[1] is None else pair[1])
-    bound = best_bound_text(req, setter, n)
-    against = ""
-    if req.get("kind") == "rate_bound":
-        against = f" against limit {_pct(_frac(req.get('max_rate')) or Fraction(0))} %"  # type: ignore[arg-type]
-    head = f"{name}: "
     small = minimum is not None and n < minimum
     at = minimum if small else n
-    first = smallest_n_reaching(req, monitors, at)
+    assert at is not None
+
+    def percent(t: Optional[int]) -> str:
+        return fmt_tenths(t)[:-1] + " %"
+
+    against = ""
+    if req.get("kind") == "rate_bound":
+        against = f" against limit {exact_percent(_frac(req.get('max_rate')) or Fraction(0), False)} %"
+    bound = best_bound_text(req, setter, n).rstrip("%")
     text = (
-        f"{head}{'design too small to pass' if small else 'design is small'}: {n} Holdout examples, "
-        f"best-case upper bound {bound.rstrip('%')} %{against}; "
+        f"{name}: {'design too small to pass' if small else 'design is small'}: {n} Holdout examples, "
+        f"best-case upper bound {bound} %{against}; "
     )
     if small:
         text += f"{minimum} is the least that can be met, and "
-    text += f"a true {_pct(good_rate)} % failure rate passes {fmt_tenths(_tenths(chance if not small else _chance_at(req, monitors, at, good_rate)))[:-1]} % of the time at {at}"
+    text += f"a true {exact_percent(good, False)} % failure rate passes {percent(chance_tenths(req, monitors, at, good))} of the time at {at}"
+    first = smallest_n_reaching(req, monitors, at)
     if first is not None and first > at:
-        reach = joint_pass_chance(req, monitors, first, good_rate) if len(monitors) > 1 else pass_chance(req, monitors[0], first, good_rate)
-        text += f" and {fmt_tenths(_tenths(reach))[:-1]} % at {first}"  # type: ignore[arg-type]
+        text += f" and {percent(chance_tenths(req, monitors, first, good))} at {first}"
+    elif first is None:
+        if req.get("kind") == "zero_tolerance":
+            text += "; no larger count reaches 80 %"  # the chance (1 - p)^n only falls as n grows
+        elif at >= PLANNING_N_LIMIT:
+            text += f"; counts above {PLANNING_N_LIMIT} were not searched for one that reaches 80 %"
+        else:
+            text += f"; no count from {at} to {PLANNING_N_LIMIT} reaches 80 %"
     return text
-
-
-def _chance_at(req: Mapping_, monitors: Sequence[Mapping_], n: int, p: Fraction) -> Fraction:
-    value = joint_pass_chance(req, monitors, n, p) if len(monitors) > 1 else pass_chance(req, monitors[0], n, p)
-    return value if value is not None else Fraction(0)

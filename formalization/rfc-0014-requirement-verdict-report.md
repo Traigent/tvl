@@ -48,7 +48,7 @@ report, not chosen per module:
 | `zero_tolerance` | 1 % | 5 % | no limit rate exists; these show what a small count can and cannot separate. |
 | `aggregate_bound` | - | - | metered, no sampling chance. |
 
-Pass chance is not monotone in n, so a report that names the smallest n reaching 80 % promises nothing for larger n.
+Pass chance is not monotone in n, so a report that names the smallest n reaching 80 % promises nothing for larger n. Every bound and chance is printed for every count the schema accepts: the printed rounding is decided exactly (a guarded high-precision evaluation, repeated in exact arithmetic near a rounding boundary), and the limit and the stated true rates are printed as exact percentages. A note's search for a larger count stops at 700 and the note says so in words.
 
 **The five values: a function of the monitor's answer.** Per promotion monitor, from what the gate's monitor code returns.
 n and min_k enter only to split `UNKNOWN(inconclusive)`. Every answer has exactly one row:

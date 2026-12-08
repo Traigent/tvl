@@ -326,3 +326,116 @@ def test_lint_has_a_star_row_for_two_monitors():
 def test_the_old_support_note_is_gone():
     notes = analyze_realizations(safe_load(SHORT.read_text())).notes
     assert not any("clean holdout examples support" in n for n in notes)
+
+
+# --- every accepted count prints a value; the limit is printed exactly -----------------------------------
+
+import time
+
+from tvl.requirement_verdict import chance_tenths, fmt_limit, met_max, planning_note
+
+
+def zero_tolerance(min_samples: int = 1):
+    return {"name": "Z", "kind": "zero_tolerance"}, {"name": "Z_gate", "requirement": "Z", "phase": "promotion", "decision": {"min_samples": min_samples}}
+
+
+def lint_doc(req, mon, holdout: int):
+    return {
+        "tvl_version": "1.8",
+        "tvl": {"module": "m"},
+        "evaluation_set": {"dataset": "d", "version": 1, "examples": 10, "holdout": {"dataset": "h", "examples": holdout, "sealed": True}},
+        "tvars": [{"name": "v", "type": "enum[str]", "domain": ["a"]}],
+        "requirements": [{**req, "unit": "invocation", "violation": {"checker": "customer:M1", "label_in": ["failed"]}}],
+        "monitors": [{**mon, "evidence": {"source": "evaluation_set"}}],
+        "realizations": [{
+            "name": "Z_realization", "requirement": req["name"], "status": "confirmed", "implementation": [{"variable": "v"}],
+            "checker": "customer:M1", "examples": {"tuning": 1, "holdout": holdout},
+        }],
+    }
+
+
+@pytest.mark.parametrize("n", [2001, 100_000])
+def test_zero_tolerance_prints_values_at_large_counts(n):
+    req, mon = zero_tolerance()
+    started = time.perf_counter()
+    row = next(r for r in analyze_realizations(lint_doc(req, mon, n)).rows if r["requirement"] == "Z")
+    assert time.perf_counter() - started < 5
+    assert row["best_bound"] == ("0.2%" if n == 2001 else "0.1%")
+    assert (row["pass_good"], row["pass_limit"]) == ("0.0%@1%", "0.0%@5%")
+    assert row["verdict"] == "not_shown" and row["limit"] == "0"
+
+
+@pytest.mark.parametrize("n,bound", [(2001, "0.2%"), (100_000, "0.1%")])
+def test_rate_bound_prints_values_at_large_counts(n, bound):
+    req, mon = rate()
+    mon = {**mon, "name": "Z_gate", "requirement": "Z"}
+    req = {**req, "name": "Z"}
+    started = time.perf_counter()
+    row = next(r for r in analyze_realizations(lint_doc(req, mon, n)).rows if r["requirement"] == "Z")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 5, elapsed
+    assert row["best_bound"] == bound
+    assert row["pass_good"] == "100.0%@5%"
+    assert row["pass_limit"].endswith("@10%") and row["pass_limit"] != "-"
+    assert "-" not in (row["limit"], row["best_bound"])
+
+
+def test_large_counts_in_the_gate_report():
+    req, mon = rate()
+    result = {"verdict": "UNKNOWN", "reason": "inconclusive", "counts": {"n": 100_000, "k": 9_000}}
+    started = time.perf_counter()
+    fields = monitor_report(req, mon, result)
+    assert time.perf_counter() - started < 5
+    assert "-" not in (fields["upper_bound"], fields["lower_bound"], fields["pass_good"], fields["pass_limit"])
+
+
+def test_fast_met_boundary_agrees_with_asking_the_monitor_for_every_k():
+    for theta, c, alpha, m in itertools.product(GRID_THETA, GRID_C, GRID_ALPHA, GRID_M):
+        req, mon = rate(str(float(theta)), str(float(c)), str(float(alpha)), min_samples=m)
+        for n in (0, 1, 2, 7, 29, 60):
+            ks = met_set(req, mon, n)
+            assert met_max(req, mon, n) == (ks[-1] if ks else -1)
+            assert ks == tuple(range(len(ks)))  # always a prefix {0..K}
+
+
+def test_rounded_chances_match_the_exact_sum():
+    from tvl.requirement_verdict import _tenths, stated_rates
+
+    for theta, c in itertools.product(GRID_THETA, GRID_C):
+        req, mon = rate(str(float(theta)), str(float(c)))
+        for n in (1, 5, 14, 29, 59, 120):
+            for p in stated_rates(req):
+                assert chance_tenths(req, [mon], n, p) == _tenths(pass_chance(req, mon, n, p))
+
+
+def test_bounds_match_the_exact_search_for_many_counts():
+    from tvl.requirement_verdict import _cdf
+
+    for n, k in [(40, 3), (200, 20), (500, 0), (500, 7), (1000, 120)]:
+        for conf in (Fraction(80, 100), Fraction(95, 100)):
+            t = upper_bound_tenths(n, k, conf)
+            assert _cdf(n, k, Fraction(t, 1000)) <= 1 - conf
+            assert t == 0 or _cdf(n, k, Fraction(t - 1, 1000)) > 1 - conf
+
+
+@pytest.mark.parametrize(
+    "theta,limit,good,at_limit",
+    [("0.1", "10.0%", "5", "10"), ("0.1004", "10.04%", "5.02", "10.04"), ("0.125", "12.5%", "6.25", "12.5"), ("0.05", "5.0%", "2.5", "5")],
+)
+def test_the_limit_and_the_stated_rates_are_printed_exactly(theta, limit, good, at_limit):
+    req, mon = rate(theta)
+    assert fmt_limit(req) == limit
+    pass_good, pass_limit = chances_text(req, mon, 100)
+    assert pass_good.endswith(f"@{good}%") and pass_limit.endswith(f"@{at_limit}%")
+
+
+def test_zero_tolerance_best_bound_at_8_12_and_22_clean_examples():
+    req, mon = zero_tolerance(8)
+    got = {n: fmt_tenths(upper_bound_tenths(n, 0, Fraction(95, 100))) for n in (8, 12, 22)}
+    assert got == {8: "31.3%", 12: "22.1%", 22: "12.8%"}
+
+
+def test_the_note_says_when_its_search_stops():
+    req, mon = zero_tolerance()
+    note = planning_note("Z", req, [(mon, 1)], 2001)
+    assert note is not None and "no larger count reaches 80 %" in note and "0.0 % of the time at 2001" in note

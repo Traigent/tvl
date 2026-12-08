@@ -233,7 +233,7 @@ When the module declares promotion monitors, `evidence.promotion_monitors.<name>
 | `pass_good`, `pass_limit` | the chance that the monitor answers `MET` at two stated true failure rates, written `22.6%@5%` |
 | `requirement_verdict` | `met`, `not_met`, `design_too_small`, `not_shown` or `NoDecision(<reason>)`, a function of the monitor's own answer |
 
-Bounds and chances are `-` where they do not apply (a metered requirement, or counts above the reporting limit of 2000).
+Bounds and chances are `-` only where they do not apply (a metered requirement, or a monitor with no decision parameters). They are printed for every count; `limit` and the true rates after `@` are exact percentages with no rounding (`10.0%`, `10.04%`, `12.5%`).
 There is no `summary.non_blocking_not_met`: a monitor of a requirement with `blocks_promotion: false` is marked `blocks_promotion: false` in its own entry and appears in the text table with `blocks` `false`.
 
 ---

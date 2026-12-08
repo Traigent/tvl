@@ -1541,7 +1541,7 @@ exit status: 1
 ```
 
 The `checker` column holds the checker id, `predicate` when the predicate itself decides each example, or the Metric name for
-an `aggregate_bound` requirement. New columns: `limit` is the limit rate (`0` for `zero_tolerance`); `best_bound` is the exact
+an `aggregate_bound` requirement. New columns: `limit` is the exact declared limit rate as a percentage, never rounded (`0` for `zero_tolerance`); `best_bound` is the exact
 one-sided upper bound on the failure rate if every Holdout example passes, rounded up to 0.1 percentage point, at the monitor's
 confidence (0.95 for `zero_tolerance`); `pass_good` and `pass_limit` are the chance that the monitor answers `MET` when the true
 failure rate is the value after `@`: half the limit and the limit for a `rate_bound`, 1 % and 5 % for `zero_tolerance`. The chance
