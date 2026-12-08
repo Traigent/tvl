@@ -98,6 +98,19 @@ def test_worked_example_gate_baseline_promotes():
     }
 
 
+def test_gate_evidence_carries_the_requirement_verdict_fields():
+    decision, evidence = gate(module(), GOOD_OUTCOMES)
+    assert decision == "Promote"
+    assert "non_blocking_not_met" not in evidence["summary"]
+    r1 = evidence["promotion_monitors"]["R1_gate"]
+    assert {k: r1[k] for k in ("requirement", "limit", "upper_bound", "lower_bound", "minimum", "pass_good", "pass_limit", "requirement_verdict")} == {
+        "requirement": "R1", "limit": "10.0%", "upper_bound": "9.9%", "lower_bound": "0.0%", "minimum": "29",
+        "pass_good": "22.6%@5%", "pass_limit": "4.7%@10%", "requirement_verdict": "met",
+    }
+    assert evidence["promotion_monitors"]["R6_gate"]["requirement_verdict"] == "met"
+    assert evidence["promotion_monitors"]["R6_gate"]["limit"] == "-"
+
+
 # --- 1. blocks_promotion --------------------------------------------------------------------
 
 
@@ -112,7 +125,8 @@ def test_non_blocking_breach_is_reported_and_left_out_of_the_join():
     assert r1["verdict"] == "BREACHED" and r1["blocks_promotion"] is False
     assert evidence["promotion_monitors"]["R4_gate"]["verdict"] == "MET"
     assert "blocks_promotion" not in evidence["promotion_monitors"]["R4_gate"]
-    assert evidence["summary"]["non_blocking_not_met"] == ["R1_gate"]
+    assert "non_blocking_not_met" not in evidence["summary"]
+    assert r1["requirement_verdict"] == "not_met"
 
 
 def test_the_same_breach_rejects_when_the_requirement_blocks():
@@ -128,7 +142,8 @@ def test_non_blocking_unknown_is_reported_not_joined():
     decision, evidence = gate(doc, outcomes(R4_gate={"n": 12, "k": 0}))  # no `complete`: UNKNOWN(incomplete)
     assert decision == "Promote"
     assert evidence["promotion_monitors"]["R4_gate"]["reason"] == "incomplete"
-    assert evidence["summary"]["non_blocking_not_met"] == ["R4_gate"]
+    assert "non_blocking_not_met" not in evidence["summary"]
+    assert evidence["promotion_monitors"]["R4_gate"]["requirement_verdict"] == "NoDecision(incomplete)"
 
 
 def test_blocking_monitor_still_decides_next_to_a_non_blocking_one():
@@ -514,6 +529,10 @@ def test_ci_gate_refuses_a_module_with_no_realization_with_the_lint_code(tmp_pat
     assert "decision" not in report
 
 
+def _table_row(stdout: str, monitor: str) -> List[str]:
+    return next(line.split() for line in stdout.splitlines() if line.split()[1:2] == [monitor])
+
+
 def test_ci_gate_evaluates_when_the_same_gap_is_non_blocking(tmp_path):
     doc = module()
     real(doc, "R1")["examples"]["holdout"] = 14  # below the minimum of 29: not realized, so not bound
@@ -524,7 +543,9 @@ def test_ci_gate_evaluates_when_the_same_gap_is_non_blocking(tmp_path):
     assert result.returncode == 0, result.stdout
     assert "realization_too_few_examples" in result.stdout  # reported as info
     assert "Decision: Promote" in result.stdout
-    assert "Non-blocking monitors not met" in result.stdout
+    assert "Non-blocking monitors not met" not in result.stdout
+    assert _table_row(result.stdout, "R1_gate")[:6] == ["R1", "R1_gate", "false", "14", "0", "10.0%"]
+    assert _table_row(result.stdout, "R1_gate")[-1] == "design_too_small"
 
 
 def test_ci_gate_text_reports_a_non_blocking_breach(tmp_path):
@@ -535,7 +556,9 @@ def test_ci_gate_text_reports_a_non_blocking_breach(tmp_path):
     result = run_gate_cli(path, tmp_path, outcomes(R1_gate={"n": 29, "k": 10, "complete": True}))
     assert result.returncode == 0, result.stdout
     assert "Decision: Promote" in result.stdout
-    assert "Non-blocking monitors not met" in result.stdout and "R1_gate" in result.stdout
+    assert "Non-blocking monitors not met" not in result.stdout
+    row = _table_row(result.stdout, "R1_gate")
+    assert row[:5] == ["R1", "R1_gate", "false", "29", "10"] and row[-1] == "not_met"
 
 
 # --- the 1.8 twin of example 14 -------------------------------------------------------------

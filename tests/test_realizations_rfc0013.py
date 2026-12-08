@@ -16,7 +16,6 @@ from tvl.realizations import (
     analyze_realizations,
     format_report,
     minimum_rate_bound_examples,
-    zero_tolerance_support_percent,
 )
 from tvl.yaml_safe import safe_load
 
@@ -330,11 +329,6 @@ def test_minimum_k_is_exact_at_the_boundary():
     assert minimum_rate_bound_examples(Fraction(1, 10), Fraction(1)) is None
 
 
-@pytest.mark.parametrize("k,percent", [(8, 31), (12, 22), (22, 13)])
-def test_zero_tolerance_support_percent(k, percent):
-    assert zero_tolerance_support_percent(k) == percent
-
-
 def test_min_samples_sets_the_minimum_above_n_star():
     doc = realized_doc()
     mon(doc, "R1_gate")["decision"]["min_samples"] = 35
@@ -355,8 +349,9 @@ def test_several_monitors_take_the_maximum_and_name_the_setter():
         "evidence": {"source": "evaluation_set"},
         "decision": {"method": "clopper_pearson_rational_v2", "confidence": 0.99, "false_alarm_budget": 0.05},
     })
-    row = next(r for r in analyze_realizations(doc).rows if r["requirement"] == "R1")
-    assert row["minimum"] == 44  # 0.9^44 <= 0.01 < 0.9^43
+    rows = [r for r in analyze_realizations(doc).rows if r["requirement"] == "R1"]
+    assert [r["monitor"] for r in rows] == ["R1_gate", "R1_gate_90", "R1_gate_99", "*"]
+    assert [r["minimum"] for r in rows] == [29, 22, 44, 44]  # 0.9^44 <= 0.01 < 0.9^43
     real(doc, "R1")["examples"]["holdout"] = 40
     hit = find(analyze_realizations(doc).issues, "realization_too_few_examples")[0]
     assert hit["monitor"] == "R1_gate_99" and hit["minimum"] == 44
@@ -537,22 +532,22 @@ def test_checker_zero_tolerance_in_1_8_needs_an_allowed_source_only():
 # --- report ---------------------------------------------------------------------------------
 
 SHORT_REPORT = """\
-requirement  limit_form       blocks  realization     impl  checker      tuning  holdout  minimum  state             missing_part
-R1           rate_bound       true    R1_realization  2     customer:M1  40      14       29       too_few_examples  examples
-R4           zero_tolerance   true    R4_realization  2     customer:M4  22      12       12       realized          -
-R6           aggregate_bound  true    R6_realization  1     cost_usd     -       -        -        realized          -
+requirement  monitor  limit_form       blocks  realization     impl  checker      tuning  holdout  minimum  limit  best_bound  pass_good  pass_limit  state             verdict           missing_part
+R1           R1_gate  rate_bound       true    R1_realization  2     customer:M1  40      14       29       10.0%  19.3%       0.0%@5%    0.0%@10%    too_few_examples  design_too_small  examples
+R4           R4_gate  zero_tolerance   true    R4_realization  2     customer:M4  22      12       12       0      22.1%       88.6%@1%   54.0%@5%    realized          not_shown         -
+R6           R6_gate  aggregate_bound  true    R6_realization  1     cost_usd     -       -        -        -      -           -          -           realized          -                 -
 
 error  realization_too_few_examples  requirement=R1 partition=holdout have=14 minimum=29 missing_part=examples
-note   R4: 12 clean holdout examples support a failure rate of at most 22 % at confidence 0.95
+note   R1: design too small to pass: 14 Holdout examples, best-case upper bound 19.3 % against limit 10 %; 29 is the least that can be met, and a true 5 % failure rate passes 22.6 % of the time at 29 and 81.3 % at 179
 exit status: 1"""
 
 FULL_REPORT = """\
-requirement  limit_form       blocks  realization     impl  checker      tuning  holdout  minimum  state     missing_part
-R1           rate_bound       true    R1_realization  2     customer:M1  40      29       29       realized  -
-R4           zero_tolerance   true    R4_realization  2     customer:M4  22      12       12       realized  -
-R6           aggregate_bound  true    R6_realization  1     cost_usd     -       -        -        realized  -
+requirement  monitor  limit_form       blocks  realization     impl  checker      tuning  holdout  minimum  limit  best_bound  pass_good  pass_limit  state     verdict    missing_part
+R1           R1_gate  rate_bound       true    R1_realization  2     customer:M1  40      29       29       10.0%  9.9%        22.6%@5%   4.7%@10%    realized  not_shown  -
+R4           R4_gate  zero_tolerance   true    R4_realization  2     customer:M4  22      12       12       0      22.1%       88.6%@1%   54.0%@5%    realized  not_shown  -
+R6           R6_gate  aggregate_bound  true    R6_realization  1     cost_usd     -       -        -        -      -           -          -           realized  -          -
 
-note   R4: 12 clean holdout examples support a failure rate of at most 22 % at confidence 0.95
+note   R1: design is small: 29 Holdout examples, best-case upper bound 9.9 % against limit 10 %; a true 5 % failure rate passes 22.6 % of the time at 29 and 81.3 % at 179
 exit status: 0"""
 
 

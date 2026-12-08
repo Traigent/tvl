@@ -306,9 +306,9 @@ def _run_gate_case(doc: Mapping[str, Any], inp: Mapping[str, Any], expected: Map
     if "monitor_verdicts" in expected:
         actual = {name: r["verdict"] for name, r in evidence.get("promotion_monitors", {}).items()}
         _check(actual == expected["monitor_verdicts"], f"monitor_verdicts mismatch: {actual!r}")
-    if "non_blocking_not_met" in expected:
-        got = evidence["summary"].get("non_blocking_not_met", [])
-        _check(got == expected["non_blocking_not_met"], f"non_blocking_not_met mismatch: {got!r}")
+    if "requirement_verdicts" in expected:
+        actual = {name: r["requirement_verdict"] for name, r in evidence.get("promotion_monitors", {}).items()}
+        _check(actual == expected["requirement_verdicts"], f"requirement_verdicts mismatch: {actual!r}")
 
 
 def _build_synthetic_tokens_for_docs(docs: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
@@ -558,7 +558,7 @@ LANGUAGE_FAMILY_GLOBS["language/aggregate_report"] = ("aggregate_report/*.yml",)
 LANGUAGE_FAMILY_GLOBS["language/realizations"] = ("realizations/*.yml",)
 _ALLOWED_EXPECTED_KEYS_BY_KIND.update({
     "promotion_monitor": {"monitor_results"},
-    "gate": {"gate_decision", "monitor_verdicts", "non_blocking_not_met"},
+    "gate": {"gate_decision", "monitor_verdicts", "requirement_verdicts"},
 })
 
 

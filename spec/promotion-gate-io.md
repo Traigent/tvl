@@ -221,6 +221,21 @@ evidence:
     decision_reason: "Chance constraints failed: toxicity_rate"
 ```
 
+When the module declares promotion monitors, `evidence.promotion_monitors.<name>` holds the monitor's own `verdict`, `reason`, `mapped_decision` and `counts`, which the join reads, and these string-valued report fields (RFC 0014):
+
+| Key | Meaning |
+|---|---|
+| `requirement` | the Requirement the monitor belongs to |
+| `limit` | the limit rate, rounded to 0.1 percentage point (`0` for `zero_tolerance`, `-` for a metered requirement) |
+| `upper_bound` | exact one-sided upper bound on the failure rate for the reported counts, rounded up to 0.1 percentage point |
+| `lower_bound` | exact one-sided lower bound, rounded down to 0.1 percentage point |
+| `minimum` | the smallest example count that can reach `MET` (RFC 0013 2.6) |
+| `pass_good`, `pass_limit` | the chance that the monitor answers `MET` at two stated true failure rates, written `22.6%@5%` |
+| `requirement_verdict` | `met`, `not_met`, `design_too_small`, `not_shown` or `NoDecision(<reason>)`, a function of the monitor's own answer |
+
+Bounds and chances are `-` where they do not apply (a metered requirement, or counts above the reporting limit of 2000).
+There is no `summary.non_blocking_not_met`: a monitor of a requirement with `blocks_promotion: false` is marked `blocks_promotion: false` in its own entry and appears in the text table with `blocks` `false`.
+
 ---
 
 ## 3. Statistical Test Procedures
