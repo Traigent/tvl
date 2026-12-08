@@ -32,7 +32,7 @@ Release rollback is deferred out of TVL 1.7 (RFC 0012 §2.5) and is not part of 
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from tvl.canonical import canonical_json_digest
@@ -116,7 +116,7 @@ class _Run:
         self.promotion_monitors = sorted(n for n, m in self.monitors.items() if m.get("phase") == "promotion")
         self.tvars = {t["name"]: t for t in module.get("tvars", [])}
         self.rules = [(r["name"], rule) for r in module.get("responses", []) for rule in r["rules"]]
-        snap = parse_utc_instant((module.get("environment") or {}).get("snapshot_id"))
+        parse_utc_instant((module.get("environment") or {}).get("snapshot_id"))
         self.facts: list[dict] = []
         self.now = 0
         self.seen_events: set[tuple[str, str]] = set()
@@ -133,7 +133,6 @@ class _Run:
         self.fire_count = 0
         self.max_open = 0
         self.history_steps = history["steps"]
-        del snap
 
     # -- helpers ---------------------------------------------------------------------------
     def emit(self, fact: str, **fields: Any) -> None:
@@ -321,7 +320,8 @@ class _Run:
         ep = self.episodes.get(name)
         fields: dict[str, Any] = {"monitor": name, "start": rec["start"]}
         if (name, rec["start"]) in self.seen_windows:  # a redelivered window report counts once (RFC 0003 §7.4 item 1)
-            return self.emit("window", closure="redelivery", **fields)
+            self.emit("window", closure="redelivery", **fields)
+            return
         self.seen_windows.add((name, rec["start"]))
         if rec["verdict"] == "BREACHED":
             if ep is None:
@@ -413,7 +413,8 @@ class _Run:
                 self.finish_record(rec)  # same validation as a normal finish: a malformed record keeps the lock
                 attempt.lock_held = False
                 attempt.finished = True
-            return self.emit("attempt_fact", attempt=attempt.name, kind=fact, result="ignored(scope_closed)")
+            self.emit("attempt_fact", attempt=attempt.name, kind=fact, result="ignored(scope_closed)")
+            return
         _require(attempt.open, "fact for a closed attempt")
         if fact == "approval":
             _shape(rec, "attempt fact state")
@@ -508,21 +509,28 @@ class _Run:
             self.emit("acceptance", acceptance=ident, result=res, **extra, **more)
 
         if isinstance(ident, str) and ident in self.consumed:
-            return result("consumed")
+            result("consumed")
+            return
         if validate_acceptance(doc):
-            return result("invalid", "schema")
+            result("invalid", "schema")
+            return
         if not rec["authenticated"]:
-            return result("invalid", "unauthenticated")
+            result("invalid", "unauthenticated")
+            return
         if not rec["approver_authorized"]:
-            return result("invalid", "unauthorized")
+            result("invalid", "unauthorized")
+            return
         decided, expires = parse_utc_instant(doc["decided_at"]), parse_utc_instant(doc["expires_at"])
         moment = self.at(self.now)
         if moment >= expires:  # type: ignore[operator]
-            return result("invalid", "expired")
+            result("invalid", "expired")
+            return
         if moment < decided:  # type: ignore[operator]
-            return result("invalid", "not_yet_usable")
+            result("invalid", "not_yet_usable")
+            return
         if doc["rollback_target"] != self.fingerprint_of(doc["expected_head_generation"]):
-            return result("invalid", "rollback_target_mismatch")
+            result("invalid", "rollback_target_mismatch")
+            return
         occ_rec = doc["occurrence"]
         target = next((a for a in self.open_attempts() if a.awaiting_deploy and a.occ["response"] == occ_rec["response_ref"]
                        and a.occ["rule"] == occ_rec["rule_ref"] and a.occ["scope_kind"] == occ_rec["scope_kind"]
@@ -533,8 +541,10 @@ class _Run:
                          and a.occ["scope_kind"] == occ_rec["scope_kind"] and self.scope_ref(a.occ) == occ_rec["scope_ref"]
                          and a.occ["j"] == occ_rec["occurrence"] for a in self.attempts)
             if closed:  # RFC 0011 §2.13 item 7: closure precedes acceptances and yields no outcome (RFC 0004 §2.2)
-                return result("ignored(scope_closed)")
-            return result("invalid", "no_deploy_awaiting")
+                result("ignored(scope_closed)")
+                return
+            result("invalid", "no_deploy_awaiting")
+            return
         if (doc["agent_ref"], doc["environment_ref"]) != (self.agent, self.environment) \
                 or doc["candidate_fingerprint"] != target.promoted["fingerprint"] \
                 or doc["gate_result_digest"] != target.promoted["gate_digest"] \
@@ -542,11 +552,13 @@ class _Run:
                 or doc["agent_code_version"] != target.promoted["code_version"] \
                 or doc.get("holdout_digest") != target.promoted.get("holdout_digest") \
                 or doc.get("repairs_episode") != (target.occ["scope"] if target.occ["scope_kind"] == "episode" else None):
-            return result("invalid", "binding_mismatch")
+            result("invalid", "binding_mismatch")
+            return
         if doc["decision"] == "reject":
             self.consumed.add(ident)
             result("reject_recorded")
-            return self.close(target, "deploy_rejected")
+            self.close(target, "deploy_rejected")
+            return
         # accept: effect-time checks (RFC 0003 §7.6 item 3 with the originating scope, RFC 0012 §2.3)
         refusal = None
         if target.recheck is not None and target.recheck != "Promote":
@@ -564,7 +576,8 @@ class _Run:
         if refusal:
             result("refused", refusal)
             self.emit("outcome", attempt=target.name, event="deploy_refused", reason=refusal)
-            return self.close(target, "deploy_refused")
+            self.close(target, "deploy_refused")
+            return
         generation, _ = self.head()
         self.heads.append((self.now, generation + 1, doc["candidate_fingerprint"]))
         self.consumed.add(ident)
@@ -590,11 +603,14 @@ class _Run:
     def process_event(self, ev: dict) -> None:
         name = {"issuer": ev["issuer"], "event_id": ev["event_id"]}
         if not ev["authenticated"]:
-            return self.emit("event", event=name, result="rejected(unauthenticated)")
+            self.emit("event", event=name, result="rejected(unauthenticated)")
+            return
         if (ev["issuer"], ev["event_id"]) in self.seen_events:
-            return self.emit("event", event=name, result="redelivery")
+            self.emit("event", event=name, result="redelivery")
+            return
         if self.now - ev["issued_at"] > LATE_SECONDS:
-            return self.emit("event", event=name, result="rejected(late)")
+            self.emit("event", event=name, result="rejected(late)")
+            return
         self.seen_events.add((ev["issuer"], ev["event_id"]))
         self.emit("event", event=name, result="admitted")
         matched = False
