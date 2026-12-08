@@ -1487,7 +1487,7 @@ sets it.
 **Zero tolerance.** There is no statistical minimum: the gate counts exactly (rows 1 to 5). The monitor must declare
 `decision.min_samples`, and that value is the minimum. The report's `best_bound` column shows what that many clean examples
 support, as a reporting convention at confidence 0.95: a failure rate of at most 1 - 0.05^(1/k). With k = 8 clean examples
-that is 31.3 %, with k = 12 it is 22.1 %, with k = 22 it is 12.7 %. A small `min_samples` is allowed; the report shows what it buys.
+that is 31.3 %, with k = 12 it is 22.1 %, with k = 22 it is 12.8 % (rounded up to 0.1 percentage point; the exact value is about 12.73 %). A small `min_samples` is allowed; the report shows what it buys.
 
 **Aggregate bound.** No example minimum: every unit is metered, and only completeness matters.
 
