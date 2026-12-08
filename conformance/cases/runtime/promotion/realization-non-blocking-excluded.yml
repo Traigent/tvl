@@ -144,5 +144,7 @@ expected:
     R1_gate: BREACHED
     R4_gate: MET
     R6_gate: MET
-  non_blocking_not_met:
-  - R1_gate
+  requirement_verdicts:
+    R1_gate: not_met
+    R4_gate: met
+    R6_gate: met

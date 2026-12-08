@@ -23,6 +23,7 @@ PARTS = ("implementation", "checker", "examples")
 STATES = ("realized", "not_realized", "too_few_examples", "-")
 REPORT_COLUMNS = (
     "requirement",
+    "monitor",
     "limit_form",
     "blocks",
     "realization",
@@ -31,7 +32,12 @@ REPORT_COLUMNS = (
     "tuning",
     "holdout",
     "minimum",
+    "limit",
+    "best_bound",
+    "pass_good",
+    "pass_limit",
     "state",
+    "verdict",
     "missing_part",
 )
 
@@ -40,7 +46,6 @@ _CODE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*
 _DATASET_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,256}$")
 _CODE_IDENT_MAX = 128
 _REALIZATION_KEYS = {"name", "requirement", "status", "implementation", "checker", "examples"}
-_CONFIDENCE_FOR_SUPPORT = Fraction(95, 100)
 
 
 def _is_int(value: Any) -> bool:
@@ -101,17 +106,6 @@ def minimum_rate_bound_examples(max_rate: Fraction, confidence: Fraction) -> Opt
     # within 1e-20 of an integer k: the minimum is k or k + 1 (k >= 1 because alpha < 1)
     k = max(nearest, 1)
     return k if holds(k) else k + 1
-
-
-def zero_tolerance_support_percent(clean_examples: int, confidence: Fraction = _CONFIDENCE_FOR_SUPPORT) -> int:
-    """Failure rate, in whole percent, that ``clean_examples`` clean examples support (RFC 0013 2.6).
-
-    Reporting convention only: 1 - (1 - c)^(1/k), shown at c = 0.95.
-    """
-    if clean_examples < 1:
-        raise ValueError("clean_examples must be >= 1")
-    rate = 1.0 - (1.0 - float(confidence)) ** (1.0 / clean_examples)
-    return int(round(rate * 100))
 
 
 @dataclass
@@ -580,18 +574,70 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
                 "checker_not_realized", "a checker of the violation predicate is named by no confirmed Realization",
                 ["requirements", ridx, "violation", "checker"], "error", requirement=name, missing_part=["checker"],
             ))
-        # notes: what the clean holdout examples support (2.6)
-        for row in analysis.rows:
-            req = req_by_name.get(row["requirement"])
-            if (
-                req is not None and req.get("kind") == "zero_tolerance"
-                and promo.get(row["requirement"]) and _is_int(row["holdout"]) and row["holdout"] >= 1
-            ):
-                analysis.notes.append(
-                    f"{row['requirement']}: {row['holdout']} clean holdout examples support a failure rate of at most "
-                    f"{zero_tolerance_support_percent(row['holdout'])} % at confidence 0.95"
-                )
+    analysis.rows = _expand_rows(analysis, req_by_name, promo)
     return analysis
+
+
+def _expand_rows(
+    analysis: RealizationAnalysis,
+    req_by_name: Dict[str, Dict[str, Any]],
+    promo: Dict[str, List[Tuple[int, Dict[str, Any]]]],
+) -> List[Row]:
+    """One row per (requirement, promotion monitor), plus ``*`` when a requirement has several (RFC 0014 3).
+
+    Also appends the planning notes. A file has no observations, so a verdict here is only
+    ``design_too_small``, ``not_shown`` or ``-``.
+    """
+    from . import requirement_verdict as rv
+
+    out: List[Row] = []
+    for base in analysis.rows:
+        name = base["requirement"]
+        req = req_by_name.get(name) or {}
+        monitors = [m for _, m in promo.get(name, [])]
+        counted = req.get("kind") in ("rate_bound", "zero_tolerance")
+        n = base["holdout"] if _is_int(base["holdout"]) else None
+        shows = analysis.applies and counted and bool(monitors)
+        verdicted = shows and n is not None and base["state"] in ("realized", "too_few_examples")
+        blank = {"minimum": base["minimum"], "limit": "-", "best_bound": "-", "pass_good": "-", "pass_limit": "-", "verdict": "-"}
+        if not monitors:
+            out.append({**base, "monitor": "-", **blank})
+            continue
+        rows: List[Row] = []
+        minima: List[Optional[int]] = []
+        for mon in monitors:
+            try:
+                minimum = _monitor_minimum(req, mon) if counted else None
+            except MinimumNotComputable:
+                minimum = None
+            minima.append(minimum)
+            row: Row = {**base, "monitor": mon.get("name") if isinstance(mon.get("name"), str) else "-", **blank}
+            row["minimum"] = "-" if minimum is None else minimum
+            if shows:
+                row["limit"] = rv.fmt_limit(req)
+                if n is not None:
+                    row["best_bound"] = rv.best_bound_text(req, mon, n)
+                    row["pass_good"], row["pass_limit"] = rv.chances_text(req, mon, n)
+                if verdicted:
+                    row["verdict"] = rv.lint_verdict(n, minimum)  # type: ignore[arg-type]
+            rows.append(row)
+        out.extend(rows)
+        if len(rows) > 1:
+            known = [m for m in minima if m is not None]
+            star: Row = {**base, "monitor": "*", **blank}
+            star["minimum"] = max(known) if known else "-"
+            if shows:
+                star["limit"] = rv.fmt_limit(req)
+                if n is not None:
+                    star["pass_good"], star["pass_limit"] = rv.joint_chances_text(req, monitors, n)
+                if verdicted:
+                    star["verdict"] = rv.join_requirement_verdicts([r["verdict"] for r in rows])
+            out.append(star)
+        if verdicted and n is not None:
+            note = rv.planning_note(name, req, list(zip(monitors, minima)), n)
+            if note:
+                analysis.notes.append(note)
+    return out
 
 
 def realized_holdout_counts(doc: Dict[str, Any]) -> Dict[str, int]:

@@ -39,7 +39,7 @@ def main() -> None:
     parser.add_argument(
         "--realizations",
         action="store_true",
-        help="Print the realization report of RFC 0013 (one row per requirement) instead of the lint issues; "
+        help="Print the realization report of RFC 0013 (one row per requirement and promotion monitor) instead of the lint issues; "
         "exit 1 when a blocking requirement is not realized",
     )
     add_common_args(parser)

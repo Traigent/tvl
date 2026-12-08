@@ -135,13 +135,6 @@ class PromotionEvidence:
             out["summary"]["chance_error_codes"] = list(self.chance_error_codes)
         if self.promotion_monitors:
             out["promotion_monitors"] = dict(self.promotion_monitors)
-            non_blocking = [
-                name for name, result in self.promotion_monitors.items()
-                if result.get("blocks_promotion", True) is False and result.get("verdict") != "MET"
-            ]
-            if non_blocking:
-                # RFC 0013 2.2(3): a non-blocking monitor that is not MET is reported, never joined.
-                out["summary"]["non_blocking_not_met"] = non_blocking
         return out
 
 
@@ -409,6 +402,9 @@ def _test_promotion_monitors(
                     "mapped_decision": "NoDecision",
                     "counts": outcome or {},
                 }
+            from .requirement_verdict import monitor_report
+
+            evidence.promotion_monitors[m_name].update(monitor_report(req, mon, evidence.promotion_monitors[m_name]))
             if req is not None and req.get("blocks_promotion") is False:
                 # RFC 0013 2.2(3): evaluated and reported, left out of the promotion join.
                 evidence.promotion_monitors[m_name]["blocks_promotion"] = False

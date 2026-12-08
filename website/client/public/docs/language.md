@@ -1485,9 +1485,9 @@ A requirement with several promotion monitors needs the maximum of their minimum
 sets it.
 
 **Zero tolerance.** There is no statistical minimum: the gate counts exactly (rows 1 to 5). The monitor must declare
-`decision.min_samples`, and that value is the minimum. The report also says what k clean examples support, as a reporting
-convention at confidence 0.95: a failure rate of at most 1 - 0.05^(1/k). With k = 8 clean examples that is 31 %, with
-k = 12 it is 22 %, with k = 22 it is 13 %. A small `min_samples` is allowed; the report shows what it buys.
+`decision.min_samples`, and that value is the minimum. The report's `best_bound` column shows what that many clean examples
+support, as a reporting convention at confidence 0.95: a failure rate of at most 1 - 0.05^(1/k). With k = 8 clean examples
+that is 31.3 %, with k = 12 it is 22.1 %, with k = 22 it is 12.8 % (rounded up to 0.1 percentage point; the exact value is about 12.73 %). A small `min_samples` is allowed; the report shows what it buys.
 
 **Aggregate bound.** No example minimum: every unit is metered, and only completeness matters.
 
@@ -1496,17 +1496,21 @@ k = 12 it is 22 %, with k = 22 it is 13 %. A small `min_samples` is allowed; the
 ### Results at promotion
 
 The static state of a requirement (`realized`, `not_realized`, `too_few_examples`) is separate from its result at promotion,
-which comes from the gate:
+which comes from the gate. Each promotion monitor has exactly one result, a function of the monitor's own answer:
 
 | Result at promotion | When | Gate verdict |
 |---|---|---|
 | `met` | the promotion monitor answers `MET` | `MET` |
 | `not met` | the promotion monitor answers `BREACHED` | `BREACHED` |
-| `too few examples` | the Holdout count is below the minimum, or the monitor answers `UNKNOWN(insufficient)` | `UNKNOWN(insufficient)` |
-| `NoDecision` with its reason | any other `UNKNOWN`: `incomplete`, `inconclusive`, `engine_required`, `aggregate_precision_limit` | `UNKNOWN(reason)`; the reason is not renamed |
+| `design too small` | the monitor answers `UNKNOWN(insufficient)`, or `UNKNOWN(inconclusive)` with fewer examples than the minimum: even a perfect score leaves the bound above the limit | `UNKNOWN(insufficient)` or `UNKNOWN(inconclusive)` |
+| `not shown` | the monitor answers `UNKNOWN(inconclusive)` and the count reaches the minimum: the design is large enough, but this outcome does not show the limit holds | `UNKNOWN(inconclusive)` |
+| `NoDecision` with its reason | any other `UNKNOWN`: `incomplete`, `engine_required`, `aggregate_precision_limit` | `UNKNOWN(reason)`; the reason is not renamed |
 
-A requirement in state `too_few_examples` can never be `met`: its result is `too few examples`, or `not met` if the monitor
-breaches. "Too few examples" is not "not met": it is the static twin of the gate's `UNKNOWN(insufficient)`. The join is
+The result is never derived from a printed bound: bounds are rounded outward to 0.1 percentage point, so a line may print a
+bound equal to the limit and still be `met`. A requirement in state `too_few_examples` can never be `met`: its result is
+`design too small`, or `not met` if the monitor breaches. "Design too small" is not "not met": it is the static twin of the
+gate's `UNKNOWN(insufficient)`. A requirement with several promotion monitors gets one row per monitor and a `*` row: any
+`not met` gives `not met`; all `met` gives `met`; otherwise the first of `NoDecision`, `design too small`, `not shown`. The gate's join is
 unchanged: `Reject` before `NoDecision` before `Promote`, except that monitors of a requirement with `blocks_promotion: false`
 are reported and left out.
 
@@ -1520,23 +1524,39 @@ not: `n` below `min_samples` is `UNKNOWN(insufficient)`; between `min_samples` a
 
 ### The report command
 
-`tvl-lint --realizations <module>` prints one row per requirement, then the diagnostics and notes, and exits non-zero when a
-blocking requirement is not `realized`. It reads the module file alone. A requirement without a promotion-phase monitor is
-listed with state `-`.
+`tvl-lint --realizations <module>` prints one row per requirement and promotion monitor (and a `*` row when a requirement has
+several), then the diagnostics and notes, and exits non-zero when a blocking requirement is not `realized`. It reads the module
+file alone, so it has no observations: the `verdict` column is only `design_too_small`, `not_shown` or `-`. A requirement without a
+promotion-phase monitor is listed with state `-`.
 
 ```text
-requirement  limit_form       blocks  realization     impl  checker      tuning  holdout  minimum  state             missing_part
-R1           rate_bound       true    R1_realization  2     customer:M1  40      14       29       too_few_examples  examples
-R4           zero_tolerance   true    R4_realization  2     customer:M4  22      12       12       realized          -
-R6           aggregate_bound  true    R6_realization  1     cost_usd     -       -        -        realized          -
+requirement  monitor  limit_form       blocks  realization     impl  checker      tuning  holdout  minimum  limit  best_bound  pass_good  pass_limit  state             verdict           missing_part
+R1           R1_gate  rate_bound       true    R1_realization  2     customer:M1  40      14       29       10.0%  19.3%       0.0%@5%    0.0%@10%    too_few_examples  design_too_small  examples
+R4           R4_gate  zero_tolerance   true    R4_realization  2     customer:M4  22      12       12       0      22.1%       88.6%@1%   54.0%@5%    realized          not_shown         -
+R6           R6_gate  aggregate_bound  true    R6_realization  1     cost_usd     -       -        -        -      -           -          -           realized          -                 -
 
 error  realization_too_few_examples  requirement=R1 partition=holdout have=14 minimum=29 missing_part=examples
-note   R4: 12 clean holdout examples support a failure rate of at most 22 % at confidence 0.95
+note   R1: design too small to pass: 14 Holdout examples, best-case upper bound 19.3 % against limit 10 %; 29 is the least that can be met, and a true 5 % failure rate passes 22.6 % of the time at 29 and 81.3 % at 179
 exit status: 1
 ```
 
 The `checker` column holds the checker id, `predicate` when the predicate itself decides each example, or the Metric name for
-an `aggregate_bound` requirement.
+an `aggregate_bound` requirement. New columns: `limit` is the exact declared limit rate as a percentage, never rounded (`0` for `zero_tolerance`); `best_bound` is the exact
+one-sided upper bound on the failure rate if every Holdout example passes, rounded up to 0.1 percentage point, at the monitor's
+confidence (0.95 for `zero_tolerance`); `pass_good` and `pass_limit` are the chance that the monitor answers `MET` when the true
+failure rate is the value after `@`: half the limit and the limit for a `rate_bound`, 1 % and 5 % for `zero_tolerance`. The chance
+is computed exactly over the failure counts for which the monitor answers `MET`, so it can never exceed 1 - confidence at the limit.
+A requirement whose `pass_good` is below 80 % gets one note line. `tvl-ci-gate` prints a table with the same columns for the counts
+it was given (`n`, `k`, `upper_bound`, `lower_bound`, `minimum`, `pass_good`, `pass_limit`, `verdict`) after `Reason:`, and the JSON
+evidence of each promotion monitor carries them as `requirement`, `limit`, `upper_bound`, `lower_bound`, `minimum`, `pass_good`,
+`pass_limit` and `requirement_verdict`.
+
+### A fuller verdict: the worked example in plain language
+
+R1: at most 10 % of answers may fail checker M1. The Holdout has 14 examples. Even if all 14 pass, the most we can say at 95 %
+confidence is that the failure rate is at most 19.3 %, above 10 %: the design is too small to pass (verdict `design_too_small`).
+It needs 29; with 29, an agent whose true failure rate is 5 % passes 22.6 % of the time, with 179 examples, 81.3 %. With 29
+examples and 1 failure the bound is 15.4 %: `not_shown`. With 0 failures it is 9.9 %: `met`.
 
 ### Worked example
 
