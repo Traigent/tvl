@@ -425,14 +425,9 @@ def smallest_n_reaching(req: Mapping_, mons: Sequence[Mapping_], start: int) -> 
     rates = stated_rates(req)
     if rates is None:
         return None
-    from .binomial import binomial_cdf_exact
-
-    try:
-        for n in range(max(start, 1), PLANNING_N_LIMIT + 1):
-            if chance_at_least(req, mons, n, rates[0], PLANNING_TARGET):
-                return n
-    finally:
-        binomial_cdf_exact.cache_clear()
+    for n in range(max(start, 1), PLANNING_N_LIMIT + 1):
+        if chance_at_least(req, mons, n, rates[0], PLANNING_TARGET):
+            return n
     return None
 
 
