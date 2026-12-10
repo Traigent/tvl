@@ -47,6 +47,19 @@ def test_tails_match_old_over_grid():
                 assert binomial_tails_exact(n, p, k) == _old_tails(n, p, k), (n, p, k)
 
 
+def test_tails_negative_k_match_old_including_exceptions():
+    for n in range(0, 61):
+        for p in PS:
+            for k in (-2, -(n + 1), -(n + 2)):
+                try:
+                    expected = _old_tails(n, p, k)
+                except Exception as exc:  # oracle may raise
+                    with pytest.raises(type(exc)):
+                        binomial_tails_exact(n, p, k)
+                else:
+                    assert binomial_tails_exact(n, p, k) == expected, (n, p, k)
+
+
 def test_tails_edge_k_and_errors():
     p = Fraction(1, 3)
     assert binomial_tails_exact(5, p, 0) == _old_tails(5, p, 0)
@@ -74,4 +87,6 @@ def test_tails_large_n_is_fast_and_builds_no_table():
     upper, lower = binomial_tails_exact(200000, Fraction(1, 2), 5)
     assert time.monotonic() - start < 5
     assert binomial_cdf_exact.cache_info().currsize == 0
-    assert upper + lower - binomial_tails_exact(200000, Fraction(1, 2), 5)[1] == upper
+    n = 200000
+    assert lower == Fraction(sum(comb(n, i) for i in range(6)), 2**n)
+    assert upper == 1 - Fraction(sum(comb(n, i) for i in range(5)), 2**n)
