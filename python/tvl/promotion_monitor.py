@@ -1,4 +1,4 @@
-"""Promotion evaluation for fully resolved evidence using standard exact binomial tests.
+"""Promotion evaluation for fully resolved evidence using standard binomial tests (tails in double precision).
 
 Evidence needing partial-observation interpretation is refused with a closed reason.
 This module contains no runtime window or unresolved-count decision procedure.
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping
 
-from .binomial import binomial_tails_exact
+from .binomial import binomial_tails
 from .canonical import RuntimeClosedError, to_fraction
 
 
@@ -51,7 +51,7 @@ def evaluate_promotion_monitor(
         if not (0 < theta < 1 and 0 < budget < 1 and 0 < confidence < 1):
             raise RuntimeClosedError("runtime_invalid_profile")
         if n >= minimum:
-            upper, lower = binomial_tails_exact(n, theta, k)
+            upper, lower = binomial_tails(n, theta, k)
             if k >= 1 and upper < budget:
                 verdict, reason = "BREACHED", None
             elif k < n and lower <= 1 - confidence:
