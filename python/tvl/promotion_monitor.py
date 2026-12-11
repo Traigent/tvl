@@ -5,10 +5,27 @@ This module contains no runtime window or unresolved-count decision procedure.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping
+from fractions import Fraction
+from typing import Any, Callable, Dict, Mapping
 
-from .binomial import binomial_tails
+from .binomial import binomial_lower_exact, binomial_tails, binomial_upper_exact
 from .canonical import RuntimeClosedError, to_fraction
+
+# Relative half-width of the band around a threshold in which the double-precision tail is not trusted.
+TIE_BAND = 1e-9
+
+
+def _below(tail: float, threshold: Fraction, exact_tail: Callable[[], Fraction], strict: bool) -> bool:
+    """Return tail < threshold (strict) or tail <= threshold, as the exact rational comparison would.
+
+    Double precision cannot reproduce exact ties (for example a tail equal to 1/2 against a
+    threshold of 1/2), so when the float tail is within a relative TIE_BAND of the threshold the
+    comparison is decided with the exact rational tail; outside the band the float decides.
+    """
+    reference = float(threshold)
+    if abs(tail - reference) <= TIE_BAND * reference:
+        tail = exact_tail()
+    return tail < threshold if strict else tail <= threshold
 
 
 def evaluate_promotion_monitor(
@@ -52,9 +69,9 @@ def evaluate_promotion_monitor(
             raise RuntimeClosedError("runtime_invalid_profile")
         if n >= minimum:
             upper, lower = binomial_tails(n, theta, k)
-            if k >= 1 and upper < budget:
+            if k >= 1 and _below(upper, budget, lambda: binomial_upper_exact(n, theta, k), True):
                 verdict, reason = "BREACHED", None
-            elif k < n and lower <= 1 - confidence:
+            elif k < n and _below(lower, 1 - confidence, lambda: binomial_lower_exact(n, theta, k), False):
                 verdict, reason = "MET", None
             else:
                 reason = "inconclusive"

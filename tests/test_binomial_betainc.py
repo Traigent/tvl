@@ -7,7 +7,7 @@ from math import comb
 import pytest
 
 from tvl import binomial, promotion_monitor
-from tvl.binomial import binomial_tails, binomial_tails_exact
+from tvl.binomial import binomial_lower_exact, binomial_tails, binomial_tails_exact
 from tvl.promotion_monitor import evaluate_promotion_monitor
 
 PS = [Fraction(1, 1000), Fraction(1, 100), Fraction(1, 10), Fraction(1, 3), Fraction(1, 2), Fraction(9, 10)]
@@ -83,20 +83,72 @@ def test_promotion_monitor_large_case_finishes():
     assert result["verdict"] == "MET"
 
 
-def test_verdicts_identical_to_exact_tails(monkeypatch):
-    def verdicts():
-        out = {}
-        for theta in (0.1, 0.01, 0.5, 0.05, 0.3):
-            for budget, confidence in ((0.05, 0.8), (0.05 / 120, 0.95), (1 / 2400, 0.9), (0.2, 0.5)):
-                mon = {"decision": {"min_samples": 5, "false_alarm_budget": budget, "confidence": confidence}}
-                for n in range(0, 201):
-                    for k in range(n + 1):
-                        res = evaluate_promotion_monitor(
-                            {"kind": "rate_bound", "max_rate": theta}, mon, {"n": n, "k": k, "u": 0, "pl": 0})
-                        out[(theta, budget, confidence, n, k)] = (res["verdict"], res["reason"])
-        return out
+def _reference_verdict(theta, budget, confidence, n, k, minimum=1):
+    """Rate-bound verdict from the exact rational tails alone (the definition)."""
+    if n < minimum:
+        return "UNKNOWN"
+    upper, lower = _exact(n, theta, k)
+    if k >= 1 and upper < budget:
+        return "BREACHED"
+    if k < n and lower <= 1 - confidence:
+        return "MET"
+    return "UNKNOWN"
 
-    new = verdicts()
-    monkeypatch.setattr(promotion_monitor, "binomial_tails", binomial_tails_exact)
-    old = verdicts()
-    assert [key for key in old if old[key] != new[key]] == []
+
+def _monitor_verdict(theta, budget, confidence, n, k, minimum=1):
+    mon = {"decision": {"min_samples": minimum, "false_alarm_budget": budget, "confidence": confidence}}
+    return evaluate_promotion_monitor(
+        {"kind": "rate_bound", "max_rate": theta}, mon, {"n": n, "k": k, "u": 0, "pl": 0})["verdict"]
+
+
+SCAN_THETAS = [Fraction(1, 2), Fraction(1, 3), Fraction(1, 10), Fraction(1, 100),
+               Fraction(3, 10), Fraction(1, 4), Fraction(2, 3), Fraction(9, 10)]
+SCAN_PAIRS = [(Fraction(1, 20), Fraction(4, 5)), (Fraction(1, 2), Fraction(1, 2)),
+              (Fraction(1, 4), Fraction(3, 4)), (Fraction(1, 8), Fraction(7, 8)),
+              (Fraction(1, 2400), Fraction(9, 10)), (Fraction(1, 20), Fraction(1, 2))]
+
+
+def _scan(thetas, pairs, ns):
+    mismatches = []
+    for theta in thetas:
+        for budget, confidence in pairs:
+            for n in ns:
+                for k in range(n + 1):
+                    if _monitor_verdict(theta, budget, confidence, n, k) != _reference_verdict(
+                            theta, budget, confidence, n, k):
+                        mismatches.append((theta, budget, confidence, n, k))
+    return mismatches
+
+
+@pytest.mark.parametrize("n,k", [(15, 8), (47, 24), (53, 27), (15, 7)])
+def test_exact_ties_decided_exactly(n, k):
+    half = Fraction(1, 2)
+    assert _monitor_verdict(half, half, half, n, k) == _reference_verdict(half, half, half, n, k)
+
+
+def test_verdicts_match_exact_definition_small_grid():
+    ns = list(range(1, 61)) + [100, 101, 200]
+    assert _scan(SCAN_THETAS, SCAN_PAIRS, ns) == []
+
+
+def test_verdicts_match_exact_definition_full_scan():
+    assert _scan(SCAN_THETAS, SCAN_PAIRS, range(1, 251)) == []
+
+
+@pytest.mark.parametrize("k", [0, 50_000_000])
+def test_monitor_large_n_away_from_a_tie_is_fast(k):
+    start = time.perf_counter()
+    verdict = _monitor_verdict(Fraction(1, 10), Fraction(1, 20), Fraction(4, 5), 1_000_000_000, k)
+    assert time.perf_counter() - start < 1
+    assert verdict in ("MET", "BREACHED", "UNKNOWN")
+
+
+def test_tie_path_at_n_100000_uses_exact_and_finishes():
+    n, k, theta = 100_000, 49_900, Fraction(1, 2)
+    threshold = binomial_lower_exact(n, theta, k)
+    start = time.perf_counter()
+    verdict = _monitor_verdict(theta, Fraction(1, 2), 1 - threshold, n, k)
+    elapsed = time.perf_counter() - start
+    print(f"tie path n={n}: {elapsed:.3f}s")
+    assert verdict == "MET"  # lower == 1 - confidence exactly, and the test is "<="
+    assert elapsed < 60

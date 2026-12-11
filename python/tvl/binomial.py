@@ -34,13 +34,31 @@ def _term(n: int, a: int, b: int, i: int) -> int:
     return comb(n, i) * (a**i) * ((b - a) ** (n - i))
 
 
+def _sum_terms(n: int, a: int, b: int, lo: int, hi: int) -> int:
+    """Sum of _term(n, a, b, i) for lo <= i <= hi (hi may be below lo, giving 0).
+
+    Each term follows from the previous by an exact integer ratio, so the cost is linear in
+    the number of terms instead of recomputing a binomial coefficient and two powers per term.
+    """
+    if hi < lo:
+        return 0
+    if a == 0 or a == b:  # degenerate p: no usable ratio, sum term by term
+        return sum(_term(n, a, b, i) for i in range(lo, hi + 1))
+    term = _term(n, a, b, lo)
+    total = term
+    for i in range(lo, hi):
+        term = term * (n - i) * a // ((i + 1) * (b - a))
+        total += term
+    return total
+
+
 def _cdf_at(n: int, p: Fraction, j: int) -> Fraction:
     """T^-(n, p, j) for 0 <= j <= n, summing only the cheaper side exactly."""
     a, b = p.numerator, p.denominator
     denominator = b**n
     if j <= n - j:
-        return Fraction(sum(_term(n, a, b, i) for i in range(j + 1)), denominator)
-    rest = sum(_term(n, a, b, i) for i in range(j + 1, n + 1))
+        return Fraction(_sum_terms(n, a, b, 0, j), denominator)
+    rest = _sum_terms(n, a, b, j + 1, n)
     return Fraction(denominator - rest, denominator)
 
 
@@ -86,3 +104,13 @@ def binomial_tails(n: int, p: Fraction, k: int) -> Tuple[float, float]:
     j = k % (n + 1) if k < 0 else k
     lower = 1.0 if j >= n else float(betaincc(j + 1, n - j, prob))
     return upper, lower
+
+
+def binomial_upper_exact(n: int, p: Fraction, k: int) -> Fraction:
+    """Exact T^+(n, p, k) = P[X >= k] for 1 <= k <= n, from the single cheaper cumulative sum."""
+    return Fraction(1) - _cdf_at(n, p, k - 1)
+
+
+def binomial_lower_exact(n: int, p: Fraction, k: int) -> Fraction:
+    """Exact T^-(n, p, k) = P[X <= k] for 0 <= k <= n, from the single cheaper cumulative sum."""
+    return _cdf_at(n, p, k)
