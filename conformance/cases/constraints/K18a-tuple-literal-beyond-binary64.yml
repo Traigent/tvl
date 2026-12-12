@@ -1,0 +1,13 @@
+id: K18a
+description: "a tuple literal beyond the binary64 range (2e308 is within the limits) is read exactly and refused by nothing; it is simply not a member"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: x, type: "tuple[float]", domain: {components: [[1]]}}
+structural:
+  - "x != (2e308)"
+expect:
+  structural: {exit: 0, status: passed}
+  validate: {error_codes: [constraint_value_out_of_domain]}
+  configs:
+    - {assignments: {x: [1]}, ok: true}
+    - {assignments: {x: [1.0]}, ok: true}

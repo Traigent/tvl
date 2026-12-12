@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from tests.gate_inputs import write_inputs
 from tvl.canonical import RuntimeClosedError
 from tvl.lints import lint_module
 from tvl.measurement import prepare_measurement_bundle
@@ -30,8 +31,8 @@ CANDIDATE_QUALITY = {"quality": {"samples": [0.9, 0.91, 0.89, 0.9, 0.92, 0.9, 0.
 
 # R1: rate_bound 0.10 at confidence 0.95 (minimum 29); R4: checker zero_tolerance (min_samples 12); R6: mean cost <= 0.05.
 GOOD_OUTCOMES: Dict[str, Dict[str, Any]] = {
-    "R1_gate": {"n": 29, "k": 0, "complete": True},
-    "R4_gate": {"n": 12, "k": 0, "complete": True},
+    "R1_gate": {"n": 29, "k": 0, "u": 0, "pl": 0, "complete": True},
+    "R4_gate": {"n": 12, "k": 0, "u": 0, "pl": 0, "complete": True},
     "R6_gate": {"n": 40, "sum": "1.9", "complete": True},
 }
 
@@ -66,13 +67,18 @@ def bundle(monitor_outcomes: Dict[str, Any]) -> Dict[str, Any]:
     return {"objective_values": CANDIDATE_QUALITY, "monitor_outcomes": monitor_outcomes}
 
 
+def named(doc: Dict[str, Any], evidence: Dict[str, Any]) -> Dict[str, Any]:
+    """The bundle declares the module it was measured for (RFC 0015 2.2)."""
+    return {"module_id": doc["tvl"]["module"], **evidence}
+
+
 def readiness(doc: Dict[str, Any], monitor_outcomes: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return prepare_measurement_bundle(doc, bundle(monitor_outcomes), role="candidate")[2]
+    return prepare_measurement_bundle(doc, named(doc, bundle(monitor_outcomes)), role="candidate")[1]
 
 
 def gate(doc: Dict[str, Any], monitor_outcomes: Dict[str, Any]):
-    incumbent, _, inc_ready = prepare_measurement_bundle(doc, INCUMBENT, role="incumbent")
-    candidate, _, cand_ready = prepare_measurement_bundle(doc, bundle(monitor_outcomes), role="candidate")
+    incumbent, inc_ready = prepare_measurement_bundle(doc, named(doc, INCUMBENT), role="incumbent")
+    candidate, cand_ready = prepare_measurement_bundle(doc, named(doc, bundle(monitor_outcomes)), role="candidate")
     assert inc_ready == [] and cand_ready == [], (inc_ready, cand_ready)
     return epsilon_pareto_gate(
         incumbent=incumbent,
@@ -118,7 +124,7 @@ def test_non_blocking_breach_is_reported_and_left_out_of_the_join():
     doc = module()
     req(doc, "R1")["blocks_promotion"] = False
     assert [i for i in lint_module(doc) if i["severity"] == "error"] == []
-    breached = outcomes(R1_gate={"n": 29, "k": 10, "complete": True})
+    breached = outcomes(R1_gate={"n": 29, "k": 10, "u": 0, "pl": 0, "complete": True})
     decision, evidence = gate(doc, breached)
     assert decision == "Promote"
     r1 = evidence["promotion_monitors"]["R1_gate"]
@@ -131,7 +137,7 @@ def test_non_blocking_breach_is_reported_and_left_out_of_the_join():
 
 def test_the_same_breach_rejects_when_the_requirement_blocks():
     doc = module()
-    decision, evidence = gate(doc, outcomes(R1_gate={"n": 29, "k": 10, "complete": True}))
+    decision, evidence = gate(doc, outcomes(R1_gate={"n": 29, "k": 10, "u": 0, "pl": 0, "complete": True}))
     assert decision == "Reject"
     assert "non_blocking_not_met" not in evidence["summary"]
 
@@ -139,7 +145,7 @@ def test_the_same_breach_rejects_when_the_requirement_blocks():
 def test_non_blocking_unknown_is_reported_not_joined():
     doc = module()
     req(doc, "R4")["blocks_promotion"] = False
-    decision, evidence = gate(doc, outcomes(R4_gate={"n": 12, "k": 0}))  # no `complete`: UNKNOWN(incomplete)
+    decision, evidence = gate(doc, outcomes(R4_gate={"n": 12, "k": 0, "u": 0, "pl": 0, "complete": False}))  # UNKNOWN(incomplete)
     assert decision == "Promote"
     assert evidence["promotion_monitors"]["R4_gate"]["reason"] == "incomplete"
     assert "non_blocking_not_met" not in evidence["summary"]
@@ -149,14 +155,14 @@ def test_non_blocking_unknown_is_reported_not_joined():
 def test_blocking_monitor_still_decides_next_to_a_non_blocking_one():
     doc = module()
     req(doc, "R1")["blocks_promotion"] = False
-    decision, _ = gate(doc, outcomes(R1_gate={"n": 29, "k": 10, "complete": True}, R4_gate={"n": 12, "k": 1, "complete": True}))
+    decision, _ = gate(doc, outcomes(R1_gate={"n": 29, "k": 10, "u": 0, "pl": 0, "complete": True}, R4_gate={"n": 12, "k": 1, "u": 0, "pl": 0, "complete": True}))
     assert decision == "Reject"
 
 
 def test_non_blocking_requirement_keeps_the_count_binding():
     doc = module()
     req(doc, "R1")["blocks_promotion"] = False
-    issues = readiness(doc, outcomes(R1_gate={"n": 28, "k": 0, "complete": True}))
+    issues = readiness(doc, outcomes(R1_gate={"n": 28, "k": 0, "u": 0, "pl": 0, "complete": True}))
     assert [i["code"] for i in issues] == ["realization_count_mismatch"]
 
 
@@ -173,13 +179,13 @@ def test_blocks_promotion_needs_1_8():
 @pytest.mark.parametrize(
     "outcome,verdict,reason",
     [
-        ({"n": 12, "k": 0, "complete": True}, "MET", None),
-        ({"n": 12, "k": 1, "complete": True}, "BREACHED", None),          # row 3
-        ({"n": 12, "k": 1}, "UNKNOWN", "incomplete"),                      # row 2 before row 3
-        ({"n": 12, "k": 0, "complete": False}, "UNKNOWN", "incomplete"),   # row 2
-        ({"n": 11, "k": 0, "complete": True}, "UNKNOWN", "insufficient"),  # row 4
-        ({"n": 12, "k": 0, "u": 1, "complete": True}, "UNKNOWN", "engine_required"),  # row 1
-        ({"n": 12, "k": 1, "pl": 1, "complete": True}, "UNKNOWN", "engine_required"),
+        ({"n": 12, "k": 0, "u": 0, "pl": 0, "complete": True}, "MET", None),
+        ({"n": 12, "k": 1, "u": 0, "pl": 0, "complete": True}, "BREACHED", None),          # row 3
+        ({"n": 12, "k": 1, "u": 0, "pl": 0, "complete": False}, "UNKNOWN", "incomplete"),   # row 2 before row 3
+        ({"n": 12, "k": 0, "u": 0, "pl": 0, "complete": False}, "UNKNOWN", "incomplete"),   # row 2
+        ({"n": 11, "k": 0, "u": 0, "pl": 0, "complete": True}, "UNKNOWN", "insufficient"),  # row 4
+        ({"n": 12, "k": 0, "pl": 0, "u": 1, "complete": True}, "UNKNOWN", "engine_required"),  # row 1
+        ({"n": 12, "k": 1, "u": 0, "pl": 1, "complete": True}, "UNKNOWN", "engine_required"),
     ],
 )
 def test_checker_zero_tolerance_uses_the_existing_gate_rows(outcome, verdict, reason):
@@ -191,7 +197,7 @@ def test_checker_zero_tolerance_uses_the_existing_gate_rows(outcome, verdict, re
 def test_checker_zero_tolerance_gates_end_to_end():
     doc = module()
     assert gate(doc, GOOD_OUTCOMES)[0] == "Promote"
-    assert gate(doc, outcomes(R4_gate={"n": 12, "k": 1, "complete": True}))[0] == "Reject"
+    assert gate(doc, outcomes(R4_gate={"n": 12, "k": 1, "u": 0, "pl": 0, "complete": True}))[0] == "Reject"
 
 
 def test_checker_zero_tolerance_is_valid_in_1_8_and_refused_below():
@@ -319,7 +325,7 @@ def test_aggregate_gates_end_to_end():
 
 def test_aggregate_with_counts_or_counts_with_aggregate_shape_are_not_ready():
     doc = module()
-    as_counts = readiness(doc, outcomes(R6_gate={"n": 40, "k": 0, "complete": True}))
+    as_counts = readiness(doc, outcomes(R6_gate={"n": 40, "k": 0, "u": 0, "pl": 0, "complete": True}))
     assert [(i["code"], i["monitor"]) for i in as_counts] == [("missing_monitor_counts", "R6_gate")]
     as_aggregate = readiness(doc, outcomes(R1_gate={"n": 29, "sum": "0", "complete": True}))
     assert [(i["code"], i["monitor"]) for i in as_aggregate] == [("missing_monitor_counts", "R1_gate")]
@@ -349,8 +355,8 @@ def test_schema_admits_the_aggregate_outcome_and_keeps_the_count_shape():
     assert not ok({"n": 40, "sum": "1.9", "complete": True, "k": 0})
     assert not ok({"n": 40, "sum": "1.9", "complete": True, "u": 0})
     # the existing {n, k, ...} shape is unchanged
-    assert ok({"n": 29, "k": 0}) and ok({"n": 29, "k": 0, "u": 0, "pl": 0, "complete": True})
-    assert not ok({"n": 29}) and not ok({"n": 29, "k": 0, "extra": 1}) and not ok({"n": 29, "k": "0"})
+    assert ok({"n": 29, "k": 0, "u": 0, "pl": 0}) and ok({"n": 29, "k": 0, "u": 0, "pl": 0, "complete": True})
+    assert not ok({"n": 29}) and not ok({"n": 29, "k": 0, "u": 0, "pl": 0, "extra": 1}) and not ok({"n": 29, "k": "0"})
 
 
 def test_measurement_schema_copies_are_identical():
@@ -384,26 +390,23 @@ def test_deploy_if_promoted_is_authorized_by_a_1_8_promotion_aggregate_monitor()
 @pytest.mark.parametrize("n", [28, 30, 0])
 def test_n_must_equal_the_holdout_count_without_among(n):
     doc = module()
-    issues = readiness(doc, outcomes(R1_gate={"n": n, "k": 0, "complete": True}))
+    issues = readiness(doc, outcomes(R1_gate={"n": n, "k": 0, "u": 0, "pl": 0, "complete": True}))
     assert [(i["code"], i["monitor"], i["requirement"]) for i in issues] == [("realization_count_mismatch", "R1_gate", "R1")]
 
 
 def test_equal_n_is_accepted_and_zero_tolerance_is_bound_too():
     doc = module()
     assert readiness(doc, GOOD_OUTCOMES) == []
-    issues = readiness(doc, outcomes(R4_gate={"n": 13, "k": 0, "complete": True}))
+    issues = readiness(doc, outcomes(R4_gate={"n": 13, "k": 0, "u": 0, "pl": 0, "complete": True}))
     assert [(i["code"], i["monitor"]) for i in issues] == [("realization_count_mismatch", "R4_gate")]
 
 
 def test_count_mismatch_is_refused_by_ci_gate_like_missing_counts(tmp_path):
-    (tmp_path / "inc.yml").write_text(json.dumps(INCUMBENT))
-    (tmp_path / "cand.yml").write_text(json.dumps(bundle(outcomes(R1_gate={"n": 28, "k": 0, "complete": True}))))
-    (tmp_path / "missing.yml").write_text(json.dumps(bundle(outcomes(R1_gate=None))))
-    for name, code in (("cand.yml", "realization_count_mismatch"), ("missing.yml", "missing_monitor_counts")):
-        result = subprocess.run(
-            [sys.executable, "-m", "tvl_tools.tvl_ci_gate.cli", str(FULL), str(tmp_path / "inc.yml"), str(tmp_path / name)],
-            capture_output=True, text=True, cwd=ROOT, check=False,
-        )
+    for outcome, code in ((outcomes(R1_gate={"n": 28, "k": 0, "u": 0, "pl": 0, "complete": True}), "realization_count_mismatch"),
+                          (outcomes(R1_gate=None), "missing_monitor_counts")):
+        sub = tmp_path / code
+        sub.mkdir()
+        result = run_gate_cli(FULL, sub, outcome)
         assert result.returncode == 2, result.stdout + result.stderr
         report = json.loads(result.stdout)
         assert report["error"] == "Measurement bundles are not promotion-ready."
@@ -421,13 +424,13 @@ def test_among_binding_n_at_most_the_count():
     doc = among_module()
     assert [i for i in lint_module(doc) if i["severity"] == "error"] == []
     for n, expect in ((29, []), (20, []), (30, ["realization_count_mismatch"]), (1000, ["realization_count_mismatch"])):
-        issues = readiness(doc, outcomes(R1_gate={"n": n, "k": 0, "complete": True}))
+        issues = readiness(doc, outcomes(R1_gate={"n": n, "k": 0, "u": 0, "pl": 0, "complete": True}))
         assert [i["code"] for i in issues] == expect, n
 
 
 def test_among_below_min_samples_is_insufficient_and_never_promotes():
     doc = among_module()
-    decision, evidence = gate(doc, outcomes(R1_gate={"n": 9, "k": 0, "complete": True}))
+    decision, evidence = gate(doc, outcomes(R1_gate={"n": 9, "k": 0, "u": 0, "pl": 0, "complete": True}))
     result = evidence["promotion_monitors"]["R1_gate"]
     assert (result["verdict"], result["reason"]) == ("UNKNOWN", "insufficient")
     assert decision == "NoDecision"
@@ -435,7 +438,7 @@ def test_among_below_min_samples_is_insufficient_and_never_promotes():
 
 def test_among_between_min_samples_and_minimum_is_inconclusive_at_k_zero():
     doc = among_module()
-    decision, evidence = gate(doc, outcomes(R1_gate={"n": 15, "k": 0, "complete": True}))
+    decision, evidence = gate(doc, outcomes(R1_gate={"n": 15, "k": 0, "u": 0, "pl": 0, "complete": True}))
     result = evidence["promotion_monitors"]["R1_gate"]
     assert (result["verdict"], result["reason"]) == ("UNKNOWN", "inconclusive")
     assert decision == "NoDecision"
@@ -445,7 +448,7 @@ def test_among_requirement_without_a_realization_has_no_binding():
     doc = among_module()
     req(doc, "R1")["blocks_promotion"] = False
     doc["realizations"] = [z for z in doc["realizations"] if z["requirement"] != "R1"]
-    assert [i["code"] for i in readiness(doc, outcomes(R1_gate={"n": 5000, "k": 0, "complete": True}))] == []
+    assert [i["code"] for i in readiness(doc, outcomes(R1_gate={"n": 5000, "k": 0, "u": 0, "pl": 0, "complete": True}))] == []
 
 
 def test_aggregate_requirement_has_no_count_binding():
@@ -456,13 +459,13 @@ def test_aggregate_requirement_has_no_count_binding():
 
 def test_binding_applies_to_the_candidate_only_and_to_1_8_only():
     doc = module()
-    _, _, incumbent_issues = prepare_measurement_bundle(
-        doc, bundle(outcomes(R1_gate={"n": 3, "k": 0, "complete": True})), role="incumbent"
+    _, incumbent_issues = prepare_measurement_bundle(
+        doc, named(doc, bundle(outcomes(R1_gate={"n": 3, "k": 0, "u": 0, "pl": 0, "complete": True}))), role="incumbent"
     )
     assert incumbent_issues == []
     old = safe_load((ROOT / "spec/examples/runtime-1.3/14-release-gate-on-eval-set.tvl.yml").read_text())
     names = [m["name"] for m in old["monitors"] if m.get("phase") == "promotion"]
-    counts = {name: {"n": 3, "k": 0, "complete": True} for name in names}
+    counts = {name: {"n": 3, "k": 0, "u": 0, "pl": 0, "complete": True} for name in names}
     assert readiness(old, counts) == []
 
 
@@ -470,7 +473,7 @@ def test_stale_realization_is_not_bound():
     doc = module()
     real(doc, "R1")["status"] = "stale"
     req(doc, "R1")["blocks_promotion"] = False
-    assert readiness(doc, outcomes(R1_gate={"n": 7, "k": 0, "complete": True})) == []
+    assert readiness(doc, outcomes(R1_gate={"n": 7, "k": 0, "u": 0, "pl": 0, "complete": True})) == []
 
 
 # --- minimum unreachable --------------------------------------------------------------------
@@ -481,11 +484,11 @@ def test_n_28_at_limit_0_10_and_confidence_0_95_can_never_be_met():
     requirement, monitor = req(doc, "R1"), mon(doc, "R1_gate")
     seen = set()
     for k in range(0, 29):
-        result = evaluate_promotion_monitor(requirement, monitor, {"n": 28, "k": k, "complete": True})
+        result = evaluate_promotion_monitor(requirement, monitor, {"n": 28, "k": k, "u": 0, "pl": 0, "complete": True})
         assert result["verdict"] != "MET", k
         seen.add(result["verdict"])
-    assert evaluate_promotion_monitor(requirement, monitor, {"n": 28, "k": 0, "complete": True})["reason"] == "inconclusive"
-    assert evaluate_promotion_monitor(requirement, monitor, {"n": 29, "k": 0, "complete": True})["verdict"] == "MET"
+    assert evaluate_promotion_monitor(requirement, monitor, {"n": 28, "k": 0, "u": 0, "pl": 0, "complete": True})["reason"] == "inconclusive"
+    assert evaluate_promotion_monitor(requirement, monitor, {"n": 29, "k": 0, "u": 0, "pl": 0, "complete": True})["verdict"] == "MET"
     assert "BREACHED" in seen
 
 
@@ -493,7 +496,7 @@ def test_n_28_never_promotes_through_the_gate():
     doc = module()
     real(doc, "R1")["examples"]["holdout"] = 28
     doc["evaluation_set"]["holdout"]["examples"] = 40
-    decision, _ = gate(doc, outcomes(R1_gate={"n": 28, "k": 0, "complete": True}))
+    decision, _ = gate(doc, outcomes(R1_gate={"n": 28, "k": 0, "u": 0, "pl": 0, "complete": True}))
     assert decision == "NoDecision"
 
 
@@ -501,10 +504,9 @@ def test_n_28_never_promotes_through_the_gate():
 
 
 def run_gate_cli(doc_path: Path, tmp_path: Path, candidate_outcomes: Dict[str, Any]) -> subprocess.CompletedProcess:
-    (tmp_path / "inc.json").write_text(json.dumps(INCUMBENT))
-    (tmp_path / "cand.json").write_text(json.dumps(bundle(candidate_outcomes)))
+    config, incumbent, candidate = write_inputs(safe_load(doc_path.read_text()), tmp_path, INCUMBENT, bundle(candidate_outcomes))
     return subprocess.run(
-        [sys.executable, "-m", "tvl_tools.tvl_ci_gate.cli", str(doc_path), str(tmp_path / "inc.json"), str(tmp_path / "cand.json")],
+        [sys.executable, "-m", "tvl_tools.tvl_ci_gate.cli", str(doc_path), str(incumbent), str(candidate), "--config", str(config)],
         capture_output=True, text=True, cwd=ROOT, check=False,
     )
 
@@ -539,7 +541,7 @@ def test_ci_gate_evaluates_when_the_same_gap_is_non_blocking(tmp_path):
     req(doc, "R1")["blocks_promotion"] = False
     path = tmp_path / "module.tvl.yml"
     path.write_text(json.dumps(doc))
-    result = run_gate_cli(path, tmp_path, outcomes(R1_gate={"n": 14, "k": 0, "complete": True}))
+    result = run_gate_cli(path, tmp_path, outcomes(R1_gate={"n": 14, "k": 0, "u": 0, "pl": 0, "complete": True}))
     assert result.returncode == 0, result.stdout
     assert "realization_too_few_examples" in result.stdout  # reported as info
     assert "Decision: Promote" in result.stdout
@@ -553,7 +555,7 @@ def test_ci_gate_text_reports_a_non_blocking_breach(tmp_path):
     req(doc, "R1")["blocks_promotion"] = False
     path = tmp_path / "module.tvl.yml"
     path.write_text(json.dumps(doc))
-    result = run_gate_cli(path, tmp_path, outcomes(R1_gate={"n": 29, "k": 10, "complete": True}))
+    result = run_gate_cli(path, tmp_path, outcomes(R1_gate={"n": 29, "k": 10, "u": 0, "pl": 0, "complete": True}))
     assert result.returncode == 0, result.stdout
     assert "Decision: Promote" in result.stdout
     assert "Non-blocking monitors not met" not in result.stdout
@@ -592,6 +594,14 @@ def test_malformed_aggregate_sum_reaches_the_gate_as_precision_limit():
     # the old {n, k, complete} shape is unchanged and does not match the new branch
     v = measurement_validator()
     base = {"objective_values": CANDIDATE_QUALITY}
-    assert not list(v.iter_errors({**base, "monitor_outcomes": {"R1_gate": {"n": 29, "k": 0, "complete": True}}}))
+    assert not list(v.iter_errors({**base, "monitor_outcomes": {"R1_gate": {"n": 29, "k": 0, "u": 0, "pl": 0, "complete": True}}}))
     assert list(v.iter_errors({**base, "monitor_outcomes": {"R1_gate": {"n": 29, "k": "0", "complete": True}}}))
     assert list(v.iter_errors({**base, "monitor_outcomes": {"R6_gate": {"n": 1, "sum": "1", "k": 0, "complete": True}}}))
+
+
+def test_a_1_9_module_keeps_the_holdout_count_binding():
+    """RFC 0015 2.9: every rule keyed to 1.8 holds for 1.9."""
+    doc = module()
+    doc["tvl_version"] = "1.9"
+    issues = readiness(doc, outcomes(R1_gate={"n": 28, "k": 0, "u": 0, "pl": 0, "complete": True}))
+    assert [i["code"] for i in issues] == ["realization_count_mismatch"]

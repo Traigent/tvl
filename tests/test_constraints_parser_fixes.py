@@ -6,7 +6,7 @@ normative grammar and the ``structural_parser`` tokenizer:
 
 - #49: inline ``=>`` implication was swallowed (consequent never enforced =
   fail-open), interval atoms mis-parsed, ``not`` crashed with an uncaught error.
-- #50: ``_coerce_numeric('-5', 'int')`` wrongly rejected negative int strings.
+- #50: a numeric string in an int domain (formerly coerced, and '-5' once rejected) is not a number.
 - #51: illegal identifiers (leading digit/'.'/'-', mid-ident hyphen) were
   accepted and turned into permanently-unsatisfiable phantom atoms.
 - #52: a ``when`` referencing an undeclared TVAR silently voided the guard.
@@ -43,7 +43,7 @@ from tvl.constraints import (
     parse_expression,
 )
 from tvl.configuration import validate_configuration
-from tvl.lints import _coerce_numeric, lint_module
+from tvl.lints import _domain_number, lint_module
 from tvl.structural_parser import parse_expression as parse_structural_expression
 from tvl_tools.tvl_config_validate.cli import _normalize_failures, main as cli_main
 
@@ -64,44 +64,32 @@ def _base_tvl_module() -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# #50 — _coerce_numeric signed-int strings
+# #50 — a listed domain value of a numeric TVAR is a number, never a string
+#        (TVL typing: nothing is coerced; formerly ``_coerce_numeric`` read "5" as 5)
 # --------------------------------------------------------------------------- #
 
-def test_coerce_numeric_accepts_negative_int_string():
-    """'-5' must coerce like '5' does (was rejected by str.isdigit())."""
-    assert _coerce_numeric("-5", "int") == -5
-    assert _coerce_numeric("5", "int") == 5
+def test_domain_number_is_returned_unchanged():
+    assert _domain_number(-5, "int") == -5
+    assert _domain_number(5, "float") == 5 and type(_domain_number(5, "float")) is int
+    assert _domain_number(-2.5, "float") == -2.5
 
 
-def test_coerce_numeric_rejects_fractional_int_string():
-    """A fractional string is still not an int — no accidental truncation."""
-    for bad in ("3.5", "5.0", "abc", ""):
+def test_domain_number_refuses_every_non_number_and_a_fractional_int():
+    for bad in ("5", "-5", "3.5", "abc", "", True, None, 3.5, float("inf")):
         with pytest.raises(ValueError):
-            _coerce_numeric(bad, "int")
-
-
-def test_coerce_numeric_rejects_non_normative_int_strings():
-    """Only the normative integer grammar ``-?[0-9]+`` (tvl.ebnf:258) is
-    accepted — not everything Python's bare ``int()`` parses. A leading '+',
-    underscore-grouping, and surrounding whitespace are all int()-legal but
-    grammar-invalid, so ``int("1_000") == 1000`` must NOT make it through."""
-    for bad in ("+3", "1_000", " 5 ", "5 ", " 5", "1__0"):
+            _domain_number(bad, "int")
+    for bad in ("1.5", True, None):
         with pytest.raises(ValueError):
-            _coerce_numeric(bad, "int")
+            _domain_number(bad, "float")
 
 
-def test_lint_module_rejects_underscore_grouped_int_domain_value():
-    """End-to-end: a set-domain int TVAR with '1_000' must lint as
-    invalid_numeric_domain, not silently accept a non-normative literal."""
+def test_lint_module_rejects_a_numeric_string_in_an_int_domain():
+    """A quoted '5' is a string, so it is no value of an int TVAR (RFC 0015 section 2.7)."""
     doc = _base_tvl_module()
-    doc["tvars"] = [{"name": "x", "type": "int", "domain": {"set": ["1_000", "5"]}}]
-    issues = lint_module(doc)
-    assert any(issue["code"] == "invalid_numeric_domain" for issue in issues)
-
-
-def test_coerce_numeric_negative_float_string_still_ok():
-    assert _coerce_numeric("-5", "float") == -5.0
-    assert _coerce_numeric("-2.5", "float") == -2.5
+    for item in ("1_000", "5", "-5"):
+        doc["tvars"] = [{"name": "x", "type": "int", "domain": {"set": [item, 7]}}]
+        issues = lint_module(doc)
+        assert any(issue["code"] == "invalid_numeric_domain" for issue in issues), item
 
 
 # --------------------------------------------------------------------------- #
@@ -109,10 +97,12 @@ def test_coerce_numeric_negative_float_string_still_ok():
 #        swallowed / mis-parsed / crashing
 # --------------------------------------------------------------------------- #
 
-def test_inline_implication_rejected_in_literal_position():
-    with pytest.raises(ConstraintParseError) as exc:
-        parse_expression("x = 1 => y = 2")
-    assert exc.value.code == "unsupported_implication"
+def test_inline_implication_is_read_by_the_one_parser():
+    # x = 1 => y = 2  is  not (x = 1) or y = 2  (tvl.ebnf: implication), in DNF.
+    assert parse_expression("x = 1 => y = 2") == [
+        [Atom(path="x", op="!=", value=1)],
+        [Atom(path="y", op="==", value=2)],
+    ]
 
 
 def test_not_is_parsed_not_rejected():
@@ -156,15 +146,15 @@ def test_expr_implication_consequent_is_enforced():
 
 
 def test_config_validate_rejects_unparseable_constraint_fail_closed():
-    """A constraint the regex parser cannot represent surfaces as an issue and
+    """A constraint the one parser refuses surfaces as an issue and
     makes validate_configuration fail closed (ok is False)."""
     module = {
         "tvars": [{"name": "x", "type": "int", "domain": {"range": [0, 5]}}],
-        "constraints": {"structural": [{"expr": "x in []"}]},
+        "constraints": {"structural": [{"expr": "x == 1"}]},
     }
-    result = validate_configuration(module, {"assignments": {"x": 1}})
+    result = validate_configuration(module, {"module_id": "a.b", "assignments": {"x": 1}})
     assert result["ok"] is False
-    assert any(i["code"] == "constraint_parse_error" for i in result["constraints"])
+    assert any(i["code"] == "invalid_structural_expression" for i in result["constraints"])
 
 
 # --------------------------------------------------------------------------- #
@@ -175,7 +165,7 @@ def test_config_validate_rejects_unparseable_constraint_fail_closed():
 @pytest.mark.parametrize("expr", ["x = 1 =>", "=> y = 2", "=>"])
 def test_empty_side_implication_rejected(expr):
     """A truncated implication (either side empty/whitespace) must surface as
-    a malformed_implication parse issue, not silently compile to True."""
+    a parse issue, not silently compile to True."""
     module = {
         "tvars": [
             {"name": "x", "type": "int", "domain": {"range": [0, 5]}},
@@ -185,11 +175,11 @@ def test_empty_side_implication_rejected(expr):
     }
     compiled = compile_constraints(module)
     assert compiled.constraints == []
-    assert any(i["code"] == "malformed_implication" for i in compiled.parse_issues)
+    assert any(i["code"] == "invalid_structural_expression" for i in compiled.parse_issues)
 
-    result = validate_configuration(module, {"assignments": {"x": 1, "y": 1}})
+    result = validate_configuration(module, {"module_id": "a.b", "assignments": {"x": 1, "y": 1}})
     assert result["ok"] is False
-    assert any(i["code"] == "malformed_implication" for i in result["constraints"])
+    assert any(i["code"] == "invalid_structural_expression" for i in result["constraints"])
 
 
 # --------------------------------------------------------------------------- #
@@ -198,10 +188,10 @@ def test_empty_side_implication_rejected(expr):
 # --------------------------------------------------------------------------- #
 
 @pytest.mark.parametrize("text", ["", "   "])
-def test_empty_formula_rejected(text):
+def test_invalid_structural_expression_rejected(text):
     with pytest.raises(ConstraintParseError) as exc:
         parse_expression(text)
-    assert exc.value.code == "empty_formula"
+    assert exc.value.code == "invalid_structural_expression"
 
 
 def test_empty_then_expr_fails_closed_in_compile_constraints():
@@ -212,11 +202,11 @@ def test_empty_then_expr_fails_closed_in_compile_constraints():
     }
     compiled = compile_constraints(module)
     assert compiled.constraints == []
-    assert any(i["code"] == "empty_formula" for i in compiled.parse_issues)
+    assert any(i["code"] == "invalid_structural_expression" for i in compiled.parse_issues)
 
-    result = validate_configuration(module, {"assignments": {"x": 1}})
+    result = validate_configuration(module, {"module_id": "a.b", "assignments": {"x": 1}})
     assert result["ok"] is False
-    assert any(i["code"] == "empty_formula" for i in result["constraints"])
+    assert any(i["code"] == "invalid_structural_expression" for i in result["constraints"])
 
 
 def test_empty_expr_fails_closed_in_compile_constraints():
@@ -228,7 +218,7 @@ def test_empty_expr_fails_closed_in_compile_constraints():
     }
     compiled = compile_constraints(module)
     assert compiled.constraints == []
-    assert any(i["code"] == "empty_formula" for i in compiled.parse_issues)
+    assert any(i["code"] == "invalid_structural_expression" for i in compiled.parse_issues)
 
 
 # --------------------------------------------------------------------------- #
@@ -242,7 +232,7 @@ def test_empty_expr_fails_closed_in_compile_constraints():
 def test_illegal_identifier_rejected(expr):
     with pytest.raises(ConstraintParseError) as exc:
         parse_expression(expr)
-    assert exc.value.code == "illegal_ident"
+    assert exc.value.code == "invalid_structural_expression"
 
 
 def test_legal_dotted_identifier_still_parses():
@@ -256,9 +246,9 @@ def test_illegal_identifier_is_fail_closed_in_config_validate():
         "tvars": [{"name": "k", "type": "int", "domain": {"range": [0, 10]}}],
         "constraints": {"structural": [{"expr": "3k <= 4"}]},
     }
-    result = validate_configuration(module, {"assignments": {"k": 1}})
+    result = validate_configuration(module, {"module_id": "a.b", "assignments": {"k": 1}})
     assert result["ok"] is False
-    assert any(i["code"] == "illegal_ident" for i in result["constraints"])
+    assert any(i["code"] == "invalid_structural_expression" for i in result["constraints"])
 
 
 # --------------------------------------------------------------------------- #
@@ -267,6 +257,7 @@ def test_illegal_identifier_is_fail_closed_in_config_validate():
 
 def test_undeclared_tvar_in_when_is_flagged():
     module = {
+        "tvl": {"module": "m.t"},
         "tvars": [
             {"name": "a", "type": "enum", "domain": {"set": ["x", "y"]}},
             {"name": "b", "type": "int", "domain": {"range": [0, 10]}},
@@ -274,25 +265,24 @@ def test_undeclared_tvar_in_when_is_flagged():
         # 'c' is grammar-legal but never declared
         "constraints": {"structural": [{"when": "c = 1", "then": "b <= 5"}]},
     }
-    result = validate_configuration(module, {"assignments": {"a": "x", "b": 9}})
+    result = validate_configuration(module, {"module_id": "a.b", "assignments": {"a": "x", "b": 9}})
     assert result["ok"] is False
-    assert any(
-        i["code"] == "unknown_reference" and i["path"] == "c"
-        for i in result["domains"]
-    )
+    # The one type check refuses the formula with the code every tool gives (undeclared_tvar).
+    assert [i["code"] for i in result["constraints"]] == ["undeclared_tvar"]
 
 
 def test_declared_antecedent_control_still_reports_constraint_failure():
     """Control: with a *declared* antecedent, the b<=5 clause is still enforced
     and b=9 is correctly reported (no false regression from the #52 fix)."""
     module = {
+        "tvl": {"module": "m.t"},
         "tvars": [
             {"name": "a", "type": "enum", "domain": {"set": ["x", "y"]}},
             {"name": "b", "type": "int", "domain": {"range": [0, 10]}},
         ],
         "constraints": {"structural": [{"when": "a = x", "then": "b <= 5"}]},
     }
-    result = validate_configuration(module, {"assignments": {"a": "x", "b": 9}})
+    result = validate_configuration(module, {"module_id": "a.b", "assignments": {"a": "x", "b": 9}})
     assert result["ok"] is False
     assert any(i["code"] == "constraint_failed" for i in result["constraints"])
 
@@ -301,28 +291,29 @@ def test_all_declared_references_pass_clean():
     """A fully-declared, satisfiable constraint set stays ok (no spurious
     unknown_reference / illegal_ident issues)."""
     module = {
+        "tvl": {"module": "m.t"},
         "tvars": [
             {"name": "a", "type": "enum", "domain": {"set": ["x", "y"]}},
             {"name": "b", "type": "int", "domain": {"range": [0, 10]}},
         ],
         "constraints": {"structural": [{"when": "a = x", "then": "b <= 5"}]},
     }
-    result = validate_configuration(module, {"assignments": {"a": "x", "b": 3}})
+    result = validate_configuration(module, {"module_id": "m.t", "assignments": {"a": "x", "b": 3}})
     assert result["ok"] is True
     assert result["domains"] == []
     assert result["constraints"] == []
 
 
 # --------------------------------------------------------------------------- #
-# #51 follow-up — structural_parser must still lex hyphenated bareword VALUES
-# (e.g. ``model = gpt-4o``) after the mid-ident-hyphen fix for LHS identifiers.
+# #51 follow-up — a bare word is an identifier (tvl.ebnf ``bare_word``, RFC 0015 section 2.7), so a
+# hyphenated value such as ``gpt-4o`` is read as ONE token and refused with a message saying to
+# quote it, not split into three tokens with a message about trailing input.
 # --------------------------------------------------------------------------- #
 
-def test_structural_parser_accepts_hyphenated_bareword_value():
-    dnf = parse_structural_expression("model = gpt-4o")
-    literal = dnf.clauses[0][0]
-    assert literal.ident == "model"
-    assert literal.operator == "=="
+def test_structural_parser_refuses_hyphenated_bareword_value_and_says_to_quote():
+    with pytest.raises(ValueError, match="'gpt-4o' is not a valid bare word.*quote it"):
+        parse_structural_expression("model = gpt-4o")
+    literal = parse_structural_expression("model = 'gpt-4o'").clauses[0][0]
     assert literal.values == ("gpt-4o",)
 
 
@@ -375,7 +366,7 @@ def test_normalize_failures_uses_parse_issue_message_not_generic_violation():
 def test_config_validate_cli_text_mode_prints_parse_issue_code_and_message(tmp_path, capsys):
     module = _base_tvl_module()
     module["tvars"] = [{"name": "x", "type": "int", "domain": {"range": [0, 5]}}]
-    module["constraints"] = {"structural": [{"expr": "x in []"}]}
+    module["constraints"] = {"structural": [{"expr": "x == 1"}]}
     module_path = tmp_path / "mod.tvl.yml"
     module_path.write_text(yaml.safe_dump(module))
 
@@ -395,6 +386,31 @@ def test_config_validate_cli_text_mode_prints_parse_issue_code_and_message(tmp_p
     assert exc.value.code == 5
     out = capsys.readouterr().out
     assert "[constraint #None]" not in out
-    assert "constraint_parse_error" in out
-    assert "Could not parse constraint literal: 'x in []'" in out
-    assert "{'expr': 'x in []'}" not in out
+    assert "invalid_structural_expression" in out
+    assert "'==' is not an operator; use '=' for equality" in out
+    assert "{'expr': 'x == 1'}" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["ghost = 1", "a = ghost", "ghost.x in {1, 2}", "not ghost = 1", "0 < ghost <= 2", "bad-path = 1", "1a = 1", "c = 1", "b = ghost"],
+)
+def test_no_constraint_reaches_the_evaluator_with_an_undeclared_or_illegal_path(text):
+    """Every atom of a compiled constraint names a declared TVAR, so the evaluator needs no reference
+    check of its own: compile_constraints refuses the rest as a parse issue, and the configuration
+    check fails closed on it."""
+    module = {
+        "tvl": {"module": "m.t"},
+        "tvars": [
+            {"name": "a", "type": "enum", "domain": {"set": ["x", "y"]}},
+            {"name": "b", "type": "int", "domain": {"range": [0, 10]}},
+        ],
+        "cvars": [{"name": "c", "type": "float"}],
+        "constraints": {"structural": [{"when": text, "then": "b <= 5"}, {"expr": text}]},
+    }
+    compiled = compile_constraints(module)
+    assert compiled.constraints == []
+    assert len(compiled.parse_issues) == 2
+    result = validate_configuration(module, {"module_id": "m.t", "assignments": {"a": "x", "b": 3}})
+    assert result["ok"] is False
+    assert len(result["constraints"]) == 2

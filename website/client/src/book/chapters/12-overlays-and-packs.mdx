@@ -17,7 +17,7 @@ For the busy season the team wants at most 3% slow replies, not 5%. They keep ve
 
 <Example file="ch11/strict.overlay.yml" checker="tvl-compose" expect="composed" title="The team's overlay of version 10" lines="3-7,25-29" />
 
-For the TVL 1.3 blocks, composition is tighten-only. `max_rate`, `max_unresolved_fraction`, `closure_max_age_hours`, `within_hours` and `max_stale_windows` may only go down; `confidence`, `min_samples` and `closure_windows` only up. A predicate, population, method or sampling may not change at all (`runtime_incompatible_replacement`), nor a schedule (`evaluation_schedule_mismatch`). Response rules survive with approvals no weaker, severities no lower and repeat limits (`max_repeats`) no larger (<Ref to="semantics" section="section 12.12">formal semantics</Ref>).
+For the TVL 1.3 blocks, composition is tighten-only. `max_rate`, `max_unresolved_fraction` (except on a floor-matched monitor, below), `closure_max_age_hours`, `within_hours` and `max_stale_windows` may only go down; `confidence`, `min_samples` and `closure_windows` only up. The exception is a monitor that a pack floor matches: its `min_samples` must equal the floor's, or be left out to inherit it (`floor_min_samples_mismatch`). A larger value is not tighter there: below `min_samples` a window is UNKNOWN(`insufficient`) and never BREACHED, so raising it would hide the floor's breach verdict. The same holds for `max_unresolved_fraction`: on a floor-matched monitor it must equal the floor's or be left out (`floor_max_unresolved_fraction_mismatch`), because a lower value could hide the breach. A predicate, population, method or sampling may not change at all (`runtime_incompatible_replacement`), nor a schedule (`evaluation_schedule_mismatch`). Response rules survive with approvals no weaker, severities no lower and repeat limits (`max_repeats`) no larger (<Ref to="semantics" section="section 12.12">formal semantics</Ref>).
 
 An optimization rule's `deploy` may tighten from `if_promoted` to `never`, never the reverse; leaving it out means `never`. A pack has only runtime monitors, so it cannot declare `deploy: if_promoted` or borrow a module's promotion monitor to permit it (<Ref to="rfc-0003" section="section 7.6">RFC 0003</Ref>).
 
@@ -69,7 +69,7 @@ The first exits with status 2 and writes nothing; the second exits with 0. With 
 </TryIt>
 
 <Misconception wrong="Committing the pack to the repository makes every agent follow it.">
-<p>Parsing a pack activates nothing. TVL has no import construct: supply packs explicitly with `--pack`. Production activation is outside this book (<Ref to="semantics" section="section 12.12">formal semantics</Ref>).</p>
+<p>Parsing a pack activates nothing. TVL has no import construct: supply packs explicitly with `--pack`. A floor is enforced only against the packs given to the command that runs. The composed file carries no record of its floors, so give the same packs to every compose step and to `tvl-compile-runtime`. With several packs, each `--pack` is composed against the result so far, in command-line order: pack `a` with a 5% floor and pack `b` with a 10% floor on the same monitor compose in the order `a`, `b`, and `b`, `a` fails with `requirement_weaker_than_floor`, in `tvl-compose` and in `tvl-compile-runtime` alike. Production activation is outside this book (<Ref to="semantics" section="section 12.12">formal semantics</Ref>).</p>
 </Misconception>
 
 <h2 id="ch12-compile">Compiling turns nothing on</h2>
@@ -82,7 +82,7 @@ tvl-compile-runtime spec/examples/book/ch12/support-bot.tvl.yml \
   --token-map spec/examples/book/ch12/tokens.json --out-dir out
 ```
 
-It prints `Compiled runtime contract:` and the contract's SHA-256 digest, the same on every run. The references in `ch12/tokens.json` are readable placeholders; real ones should be random. Version 10 does not compile with this pack: it fails with the same `requirement_weaker_than_floor`.
+It prints `Compiled runtime contract:` and the contract's SHA-256 digest, the same on every run, after two info lines that say the Lean proofs do not model the module's `cvars` and `composites`. The references in `ch12/tokens.json` are readable placeholders; real ones should be random. Version 10 does not compile with this pack: it fails with the same `requirement_weaker_than_floor`.
 
 <KeyTakeaways>
   <ul>

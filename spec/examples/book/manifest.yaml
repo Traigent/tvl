@@ -238,7 +238,7 @@ examples:
   # Further checkers for them:
   #   tvl-compose           composed | reject:<CODE>   (optional pack: <file>; run with --validate)
   #   tvl-compile-runtime   compiled | fail:<CODE>     (token_map: <json file>; optional pack: <file>)
-  #   tvl-ci-gate           Promote | Reject | NoDecision   (module: and incumbent: <file>; file is the candidate bundle)
+  #   tvl-ci-gate           Promote | Reject | NoDecision   (module:, incumbent: <file> and config: <candidate configuration>; file is the candidate bundle)
 
   # Chapter 9: version 8, four production requirements.
   - file: ch09/support-bot.tvl.yml
@@ -266,12 +266,14 @@ examples:
   - file: ch10/candidate-140.synthetic.measure.yml
     module: ch10/gate-demo.tvl.yml
     incumbent: book/support-bot/bundles/slo-pass/seed-0/incumbent.synthetic.measure.yml
+    config: book/support-bot/configs/promote-candidate.yml
     expect: Promote
     checker: tvl-ci-gate
     note: SYNTHETIC; both monitors MET on complete counts, and the 1.2 gate promotes.
   - file: ch10/candidate-50.synthetic.measure.yml
     module: ch10/gate-demo.tvl.yml
     incumbent: book/support-bot/bundles/slo-few/seed-0/incumbent.synthetic.measure.yml
+    config: book/support-bot/configs/promote-candidate.yml
     expect: Reject
     checker: tvl-ci-gate
     note: SYNTHETIC; 0 slow replies in 50. The monitor says UNKNOWN(inconclusive); the chance constraint rejects, and Reject wins.

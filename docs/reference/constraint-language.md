@@ -127,7 +127,20 @@ In `callable[P]`, `P` names a protocol (an interface the implementation must pro
 
 **Important**: Float equality (`=`) with a numeric literal generates a warning (`float_equality`) because floating-point comparison may be unstable. Consider using range constraints instead.
 
-**Note**: A `bool` TVAR is never equal to a number: `use_cot = 1` is a type error (`constraint_type_mismatch` in `tvl-validate`, `structural_ill_typed_atom` in `tvl-check-structural`), not the same as `use_cot = true`. Numeric literals are compared exactly, as written: an `int` TVAR compared with a fractional literal such as `1.5` is reported by `tvl-validate` as `constraint_type_mismatch`, and if the structural checker runs on it anyway it decides the atom exactly (`n > 1.5` holds for `n >= 2`).
+**Note**: A `bool` TVAR is never equal to a number: `use_cot = 1` is a type error, `constraint_type_mismatch` in `tvl-validate`, `tvl-check-structural` and `tvl-config-validate`, not the same as `use_cot = true`. A number is typed by its value and compared exactly, as written: `n = 2.0` is well typed for an `int` TVAR (2.0 is an integer) and `n = 1.5` is not.
+
+**Spelling** (one parser serves `tvl-check-structural`, `tvl-config-validate` and the lints):
+
+*   Ordering takes a number on the right: `n < '1'` and `a < b` are parse errors. Equality is `=`. `==` is refused: `'==' is not an operator; use '=' for equality`.
+*   The boolean literals are `true` and `false`; `True` and `False` are refused with a message naming the lower-case spelling.
+*   `=>` is right associative: `a => b => c` means `a => (b => c)`.
+*   A bare word (a value written without quotes) names a declared TVAR if one has that name, otherwise it is a string. A word that is both a declared TVAR and a value of the TVAR on the left is `ambiguous_bare_word`; a word that is neither is `unknown_bare_word`. `and`, `or`, `not`, `in`, `true` and `false` are never bare words. A word with a hyphen (`gpt-4o`) and a bare word inside a tuple are refused: quote the string.
+*   A number is `-?[0-9]+(\.[0-9]+)?(e[+-]?[0-9]+)?`: `+1`, `1.` and `1e` are refused. It has at most 40 significant digits, and the exponent of its normalised value (`d.ddd x 10^e`, `e` lower case) is at most 308 in absolute value, so `0.` followed by 4,999 zeros and a `1` is refused. Zero is written as zero. A number is read exactly or refused, never approximated.
+*   `in` takes a brace set with at least one value: `n in {1, 2}`; `n in [1]` and `n in {}` are refused. A tuple has at least one value. Keywords (`and`, `or`, `not`, `in`, `true`, `false`) are lower case, and a single `not` may precede an atom or a parenthesised formula (`not (not x = 1)`).
+*   A quoted token is always a string, in every tool: `m = 'true'` compares `m` with the string `true`.
+*   The type rules run over every atom of a constraint, in one module that `tvl-validate`, `tvl-check-structural` and `tvl-config-validate` all call, before the solver and before a configuration is evaluated, with one code: `constraint_type_mismatch` (`m = 1` with an `enum[str]`, `n > 1.5` with an `int`, a tuple of the wrong length). The order of classes is parse error, bare word, type, domain; `constraint_value_out_of_domain` is reported by `tvl-validate` only. Interval bounds are typed like comparison bounds (a fractional bound on an `int` is a type error; the lower bound may not exceed the upper one), and a strict bound on an `int` (`0 < n <= 2`) is valid. A bare word in `{ ... }` that names a declared TVAR is `ambiguous_bare_word` (also a member) or `unknown_bare_word`.
+*   Two TVARs with the same name are refused by `tvl-check-structural` and `tvl-config-validate` with `duplicate_tvar`, the code `tvl-lint` already gives.
+*   A tuple value in a configuration is a YAML list (`[1, 3]`); the text `'(1, 3)'` is a string, not a tuple.
 
 **Note**: Ordering comparisons between TVARs (e.g., `a >= b`) are not supported. TVAR-to-TVAR checks are supported for equality/inequality (e.g., `a = b`).
 
@@ -230,7 +243,7 @@ constraints:
     - require: "env.context.rpm_limit - env.context.rpm_current_load >= 50"
 ```
 
-## Compilation to SMT (Satisfiability Modulo Theories)
+## Solver encoding (with an illustrative SMT form)
 
 The reference implementation (`python/tvl/structural_sat.py`) builds an OR-Tools CP-SAT model, and falls back to
 enumerating the domains when CP-SAT is not installed. SMT solvers decide whether a formula over typed variables, such as integers, has a solution; the SMT-LIB form shown below is an illustrative encoding
@@ -294,12 +307,11 @@ tvl-check-operational module.tvl.yml --json
 
 ## Error Codes Reference
 
-See [error-codes.md](https://github.com/Traigent/tvl/blob/main/docs/reference/error-codes.md) for the linter's constraint-related codes. The configuration constraint evaluator used by `tvl-config-validate` also reports `constraint_failed` and `unknown_reference`, which that catalog does not list yet. Linter codes:
+See [error-codes.md](https://github.com/Traigent/tvl/blob/main/docs/reference/error-codes.md) for the linter's constraint-related codes. `tvl-config-validate` shares the parser and also reports `constraint_failed` when a well-formed configuration breaks a constraint; the catalog lists it. Linter codes:
 
 - `undeclared_tvar`: Unknown TVAR in constraint
 - `constraint_value_out_of_domain`: Literal outside domain
 - `constraint_type_mismatch`: Type incompatibility
-- `non_linear_structural`: Non-linear operators used
 - `derived_references_tvar`: TVAR used inside an operational precondition
 - `derived_invalid_symbol_reference`: Operational precondition referenced something other than `env.context.*`
 - `derived_references_bindings`: `environment.bindings` referenced inside an operational precondition

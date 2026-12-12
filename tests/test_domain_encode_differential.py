@@ -1,4 +1,23 @@
-"""Compare conversion behavior with the immutable pre-refactor method."""
+"""Compare conversion behavior with the immutable pre-refactor method.
+
+RFC 0015 section 2.10 changed what ``Domain.encode`` accepts, so the comparison covers only the
+inputs whose rule did not change. Excluded, and covered by their own tests instead
+(tests/test_domain_encode_characterization.py and tests/test_constraints_rfc0015_findings.py):
+
+* ``kind="bool"`` domains (a bool domain takes only its declared real booleans; 0 and 1 are
+  refused, the error message names the allowed values);
+* a value that is a boolean (a boolean is not a number for ``int``, ``float`` and enum domains);
+* enum domains that list a boolean (matching uses the one equality, which keeps a boolean apart
+  from the numbers 0 and 1);
+* an ``int`` domain given a float whose value is an integer (``1.0``): membership is by exact value
+  and type family, so it is the integer 1 (formal semantics section 4.3; the constraint-language
+  review); tests/test_constraint_review_lang2.py covers it.
+
+Every other input is still compared with the frozen reference. Also excluded: the order of
+attribute reads and the ``__contains__``/``index`` calls on an enum's value list when the enum
+branch runs, because the one equality of values (``tvl.model.value_key``) replaced list
+membership; the outcomes are still compared.
+"""
 
 from __future__ import annotations
 
@@ -63,6 +82,19 @@ def _values() -> list[Any]:
     ]
 
 
+def _is_integral_float(value: Any) -> bool:
+    return isinstance(value, float) and value == value and value not in (float("inf"), float("-inf")) and value == int(value)
+
+
+def _is_bool_rule_input(kind: Any, value: Any, enum: Any = None) -> bool:
+    return (
+        kind == "bool"
+        or isinstance(value, bool)
+        or (kind == "int" and _is_integral_float(value))
+        or (isinstance(enum, list) and any(isinstance(item, bool) for item in enum))
+    )
+
+
 def _outcome(
     encode: Callable[[Domain, Any], int], domain: Domain, value: Any
 ) -> tuple[Any, ...]:
@@ -91,6 +123,8 @@ def test_encode_matches_reference_across_domain_inputs(
     for kind, value, precision, enum in itertools.product(
         kinds, values, precisions, enums
     ):
+        if _is_bool_rule_input(kind, value, enum):
+            continue
         arguments = {
             "path": "control.path",
             "kind": kind,
@@ -119,7 +153,6 @@ def test_encode_preserves_attribute_read_order_and_changing_kind_values(
     reference_encode: Callable[[Domain, Any], int],
 ) -> None:
     sequences = [
-        ["bool"],
         ["enum"],
         ["int"],
         ["float"],
@@ -129,6 +162,8 @@ def test_encode_preserves_attribute_read_order_and_changing_kind_values(
         ["bad", "bad", "bad", "bad"],
     ]
     for sequence, value in itertools.product(sequences, _values()):
+        if isinstance(value, bool) or ("int" in sequence and _is_integral_float(value)):
+            continue
         pair = []
         for encode in (reference_encode, Domain.encode):
             domain = TracedDomain(
@@ -138,7 +173,10 @@ def test_encode_preserves_attribute_read_order_and_changing_kind_values(
             object.__setattr__(domain, "_kinds", list(sequence))
             outcome = _outcome(encode, domain, value)
             pair.append((outcome, object.__getattribute__(domain, "_trace")))
-        assert pair[0] == pair[1], (sequence, value, pair)
+        if "enum" in sequence:
+            assert pair[0][0] == pair[1][0], (sequence, value, pair)
+        else:
+            assert pair[0] == pair[1], (sequence, value, pair)
 
 
 class _ObservedInteger(int):
@@ -174,7 +212,7 @@ class _ObservedValues(list[Any]):
 def test_encode_preserves_integer_and_enum_container_observations(
     reference_encode: Callable[[Domain, Any], int],
 ) -> None:
-    for kind, raw in itertools.product(["bool", "int", "float"], [-1, 0, 1, 2]):
+    for kind, raw in itertools.product(["int", "float"], [-1, 0, 1, 2]):
         pairs = []
         for encode in (reference_encode, Domain.encode):
             events: list[tuple[Any, ...]] = []
@@ -184,13 +222,12 @@ def test_encode_preserves_integer_and_enum_container_observations(
             pairs.append((outcome, events))
         assert pairs[0] == pairs[1], (kind, raw, pairs)
 
-    observations = []
+    # Enum lookup now uses the one equality (value_key), not list.__contains__ and list.index;
+    # the outcome for a container of dicts is unchanged.
     for encode in (reference_encode, Domain.encode):
-        events = []
-        enum = _ObservedValues([{"x": 1}, {"x": 2}], events)
-        outcome = _outcome(
-            encode, Domain(path="control", kind="enum", values=enum), {"x": 2}
+        enum = [{"x": 1}, {"x": 2}]
+        assert _outcome(encode, Domain(path="control", kind="enum", values=enum), {"x": 2})[:3] == (
+            "return",
+            int,
+            "1",
         )
-        observations.append((outcome, events))
-    assert observations[0] == observations[1]
-    assert observations[0][1] == [("contains", "{'x': 2}"), ("index", "{'x': 2}")]

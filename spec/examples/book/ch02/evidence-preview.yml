@@ -3,6 +3,7 @@
 bundle_id: support-bot.medium-2.preview
 config_id: support-bot.medium-2
 module_id: book.support_bot
+evaluation: {dataset: datasets/support-tickets-v1.jsonl, seed: 7, snapshot_id: "2026-10-01T00:00:00Z", config_digest: "5e736daac5f06b790b4d51a49f93059db2c3f77283d0541f4c4e1b72417b1a04"}
 objective_values:
   resolution_rate:              # share of tickets solved
     mean: 0.81

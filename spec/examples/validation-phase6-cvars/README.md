@@ -20,7 +20,7 @@ every fixture below produces exactly its expected diagnostic.
 | `duplicate-stage.tvl.yml` | ERROR `duplicate_stage` (§3.8) |
 | `cvar-in-structural-constraint.tvl.yml` | ERROR `cvar_in_structural_constraint` (precise, not `undeclared_tvar`); SAT encoding contains only TVARs (P5) |
 | `namespace-prefix-collision-error.tvl.yml` | ERROR `namespace_prefix_collision` (module uses 1.1 constructs, §3.7(5)) |
-| `namespace-prefix-collision-legacy-warning.tvl.yml` | WARNING only — pure-1.0 module stays VALID (P1, §3.7(5)) |
+| `namespace-prefix-collision-legacy-warning.tvl.yml` | WARNING `namespace_prefix_collision` only (pure-1.0 module, P1, §3.7(5)); `tvl-validate` exits 2 on a warning |
 
 Dynamic semantics (resolver rejections R1–R8, certificate subject/freshness
 validity, strict-promotion fail-closed, cascade execution) are not expressible

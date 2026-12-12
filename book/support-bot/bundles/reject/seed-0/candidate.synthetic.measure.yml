@@ -1,8 +1,11 @@
 # SYNTHETIC evidence bundle, written by book/support-bot/evaluate.py from the
 # simulator in bot.py. Not a measurement of any real bot or model.
+# The evaluation block is the evaluator's declaration; the gate cannot verify it.
 bundle_id: support-bot.reject.candidate
 config_id: support-bot.reject-candidate
 module_id: book.support_bot
+evaluation: {dataset: datasets/support-tickets-v1.jsonl, seed: 7, snapshot_id: '2026-10-01T00:00:00Z',
+  config_digest: 19581c000602a0cce6140e4ea17d6b947eb5098bdf899744362f05486e9f33b6}
 objective_values:
   resolution_rate:
     samples: [0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
@@ -43,5 +46,3 @@ objective_values:
       109.5, 182.3, 101.2, 96.2, 162.4, 120.4, 149.4, 114.0, 60.7, 121.2, 96.9, 133.0, 168.4, 90.8, 123.2,
       153.5, 122.5, 173.0, 141.4, 153.4, 116.4, 164.3, 134.5, 152.8, 168.7, 81.7, 68.1]
     paired: true
-summary: {synthetic: true, note: 'SYNTHETIC: produced by the simulator book/support-bot/bot.py on synthetic
-    tickets. Not a measurement of any real bot or model.', seed: 0, split: eval, n_tickets: 140, ticket_ids_sha256: 8c179b7760ec1039}

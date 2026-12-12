@@ -1,0 +1,14 @@
+id: K12b
+description: "model in {small, tiny} is unknown_bare_word"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: model, type: "enum[str]", domain: [small, large]}
+structural:
+  - "model in {small, tiny}"
+expect:
+  structural: {exit: 2, status: error, code: unknown_bare_word}
+  validate: {error_codes: [unknown_bare_word]}
+  configs:
+    - assignments: {model: small}
+      ok: false
+      codes: [unknown_bare_word]

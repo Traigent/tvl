@@ -18,6 +18,7 @@ import yaml
 from tvl.lints import lint_module
 from tvl.measurement import _strict_calibration_triggers
 
+from tests.gate_inputs import write_inputs
 from tvl_tools.tvl_ci_gate import cli as ci_gate_cli
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,9 +41,13 @@ def _gate(
 ) -> tuple[int, dict[str, Any]]:
     module_path = tmp_path / "module.tvl.yml"
     module_path.write_text(yaml.safe_dump(module, sort_keys=False), encoding="utf-8")
+    incumbent, candidate = (yaml.safe_load(p.read_text(encoding="utf-8")) for p in (INCUMBENT, CANDIDATE))
+    for bundle in (incumbent, candidate):
+        bundle.pop("evaluation", None)
+    config, inc_path, cand_path = write_inputs(module, tmp_path, incumbent, candidate)
     monkeypatch.setattr(
         "sys.argv",
-        ["tvl-ci-gate", str(module_path), str(INCUMBENT), str(CANDIDATE), "--json"],
+        ["tvl-ci-gate", str(module_path), str(inc_path), str(cand_path), "--config", str(config), "--json"],
     )
     with pytest.raises(SystemExit) as excinfo:
         ci_gate_cli.main()

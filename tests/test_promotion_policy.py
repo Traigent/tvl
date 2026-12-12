@@ -647,7 +647,7 @@ class PromotionGateTests(unittest.TestCase):
 
     def test_banded_objective_in_band(self) -> None:
         """Banded objective with mean in target band passes TOST."""
-        incumbent = {"objective_values": {}}
+        incumbent = {"objective_values": {"length": {"samples": [101, 99] * 25}}}
         candidate = {
             "objective_values": {
                 "length": {"samples": [100, 102, 98, 101, 99, 100, 102, 98, 101, 99] * 5},
@@ -670,7 +670,7 @@ class PromotionGateTests(unittest.TestCase):
 
     def test_banded_objective_out_of_band(self) -> None:
         """Banded objective with mean outside target band fails."""
-        incumbent = {"objective_values": {}}
+        incumbent = {"objective_values": {"length": {"samples": [101, 99] * 25}}}
         candidate = {
             "objective_values": {
                 "length": {"samples": [120, 122, 118, 121, 119] * 10},

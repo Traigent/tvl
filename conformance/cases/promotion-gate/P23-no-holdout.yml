@@ -1,0 +1,22 @@
+case_format: tvl-gate-case/1
+id: P23
+description: 'no holdout: both bundles name the tuning set'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    evaluation_set:
+      holdout: null
+  incumbent.bundle.yml:
+    evaluation:
+      dataset: demo_tuning
+      seed: 7
+      digest: null
+  candidate.bundle.yml:
+    evaluation:
+      dataset: demo_tuning
+      seed: 7
+      digest: null
+expected:
+  exit_code: 0
+  decision: Promote

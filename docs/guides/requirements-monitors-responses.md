@@ -264,9 +264,9 @@ passes the gate can still breach in production, and a runtime `BREACHED` does no
 
 ### Running the gate
 
-`tvl-ci-gate` takes the module, the incumbent's measurement bundle and the candidate's. Promotion monitors read their counts from
-`monitor_outcomes.<monitor name>`: `n` resolved units, `k` of them violating (optional `u` unresolved,
-`pl` unplaceable, `complete`). The evaluation harness produces these counts; TVL does not collect the events or run checkers.
+`tvl-ci-gate` takes the module, the incumbent's measurement bundle and the candidate's, and `--config`, the candidate's configuration. Promotion monitors read their counts from
+`monitor_outcomes.<monitor name>`: `n` resolved units, `k` of them violating, `u` unresolved and
+`pl` unplaceable; all four are required (nothing is read as zero), and `complete` is required for a zero-tolerance monitor. The evaluation harness produces these counts; TVL does not collect the events or run checkers.
 The gate evaluates them only when `u = 0` and `pl = 0` (both default to zero). Otherwise that monitor
 returns `UNKNOWN(engine_required)`, mapped to `NoDecision`, even if `k` is positive; an evaluator outside TVL is
 needed to interpret partial evidence. Any `Reject` from another monitor or the legacy gate still wins.
@@ -274,14 +274,18 @@ needed to interpret partial evidence. Any `Reject` from another monitor or the l
 <!-- snippet: cand-ok kind=yaml-plain -->
 ```yaml title="candidate-ok.yml"
 bundle_id: candidate-ok
+evaluation:
+  dataset: s3://datasets/support/holdout.jsonl
+  snapshot_id: "2026-12-01T00:00:00Z"
+  config_digest: "d10b629ce0cab8ef72077030f555b1fce3852009932c1e8ff40446bb9b6edd2b"
 objective_values:
   quality: { mean: 0.86, std: 0.05, n: 200 }
 monitor_outcomes:
-  fast_enough_gate: { n: 500, k: 5 }
+  fast_enough_gate: { n: 500, k: 5, u: 0, pl: 0 }
 ```
 
 ```bash
-tvl-ci-gate support-bot.tvl.yml incumbent.yml candidate-ok.yml
+tvl-ci-gate support-bot.tvl.yml incumbent.yml candidate-ok.yml --config candidate.config.yml
 ```
 
 Assuming the legacy gate passes and all other monitors pass:
@@ -1115,8 +1119,24 @@ The rules of composition:
 
 * **Floors can only be tightened.** A module monitor that checks "the same thing" as a floor monitor (same predicate, evidence source,
   environment and method) is *paired* with it. The module's numbers must be at least as strict: `max_rate` no higher, `confidence` no lower,
-  `min_samples` no lower, `max_unresolved_fraction` no higher, `closure_windows` no lower, `closure_max_age_hours` no higher,
+  `max_unresolved_fraction` no higher (but equal to the floor's on a floor-matched monitor, next bullet but one), `closure_windows` no lower, `closure_max_age_hours` no higher,
   `within_hours` no higher, `max_stale_windows` no higher. A weaker module fails with `requirement_weaker_than_floor`.
+* **`min_samples` must equal the floor's.** A larger `min_samples` is not tighter: below it a window is `UNKNOWN(insufficient)` and never
+  `BREACHED`, so a module could raise it until the floor's breach verdict never appears. On a monitor matched by a floor, `min_samples` must
+  be the floor's value, in the module, in a later overlay, in a later pack and in a `--meet` with a pack. (A meet of two contracts that carry no floor keeps the larger value.) Leave it out to inherit the floor's value. Any other value is
+  `floor_min_samples_mismatch`; the message names the field and both declarations.
+* **`max_unresolved_fraction` must equal the floor's too.** A lower value is not tighter: a window with more
+  unresolved units than the fraction tolerates may be `UNKNOWN(unresolved)`, so a module could lower it and hide a breach of the floor. On a monitor matched by a floor,
+  `max_unresolved_fraction` is handled exactly as `min_samples` is (same places, same inheritance when it is left out, numbers compared
+  exactly: `0.05` and `0.050` are equal). Any other value is `floor_max_unresolved_fraction_mismatch`, with the same message form.
+* **A floor is enforced against the packs you give the command.** A module file written by `tvl-compose` carries no record of its floors, so
+  give the same packs to every step that composes, and always to the last step before `tvl-compile-runtime` or the promotion gate.
+  Composing a written file again with the same packs changes nothing; the same file with a raised `min_samples` is refused.
+* **Pack order.** Each `--pack` is composed against the result so far, in command-line order, and floor-only monitors stay in that result
+  between packs. `tvl-compose` and `tvl-compile-runtime` give the same answer for the same packs in the same order. With pack `a`
+  (floor `max_rate: 0.05`) and pack `b` (floor `max_rate: 0.10`) on one monitor key and no module monitor, `--pack a --pack b` composes
+  and the effective limit is 5%; `--pack b --pack a` fails with `requirement_weaker_than_floor`, because the 10% monitor already
+  accumulated is weaker than the 5% floor. Put the stricter pack first.
 * **The schedule must be identical:** window length, grace, horizon and false-alarm budget (`evaluation_schedule_mismatch`).
 * **Identity cannot change:** predicate, population, method, sampling, limits (`runtime_incompatible_replacement`).
 * **A floor with no counterpart applies on its own** ("floor-only"), starting at the agent's first attributed traffic.
@@ -1294,7 +1314,7 @@ not enabled, and with `response_action_unsupported` for an action it cannot carr
 | `tvl-validate` | module or pack | any warning or error (info-only diagnostics exit 0) |
 | `tvl-lint` | module or pack | any warning or error (no schema check; info-only diagnostics exit 0) |
 | `tvl-compose --pack` / `--meet` | module + pack(s); with `--meet`, module + one module or pack | any composition error |
-| `tvl-ci-gate module incumbent candidate` | module + two bundles | not `Promote` (including `NoDecision`, `Error` and not ready) |
+| `tvl-ci-gate module incumbent candidate --config config` | module + two bundles + the candidate's configuration | not `Promote` (including `NoDecision`, `Error` and not ready) |
 | `tvl-compile-runtime` | module or pack + token map | any error, or unreadable input |
 
 ## 11. What TVL 1.3 cannot express

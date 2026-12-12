@@ -1,0 +1,10 @@
+bundle_id: demo.candidate
+module_id: demo.gate
+evaluation:
+  dataset: demo_holdout
+  seed: 11
+  digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  snapshot_id: "2026-12-01T00:00:00Z"
+  config_digest: "d10b629ce0cab8ef72077030f555b1fce3852009932c1e8ff40446bb9b6edd2b"
+objective_values:
+  accuracy: { mean: 0.90, std: 0.05, n: 50 }

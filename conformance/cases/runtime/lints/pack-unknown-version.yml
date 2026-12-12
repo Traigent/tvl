@@ -1,0 +1,48 @@
+case_format: tvl-runtime-case/1
+family: lints
+description: an unknown declared version in a pack is unknown_tvl_version, not a version-below-constructs
+  finding
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#29
+pack:
+  tvl_version: '99.0'
+  pack:
+    module: acme.floors_f
+  requirements:
+  - name: f_rate
+    kind: rate_bound
+    unit: trace
+    violation:
+      pattern: absence
+      a:
+        event: error
+    max_rate: 0.05
+  monitors:
+  - name: f_m
+    requirement: f_rate
+    phase: runtime
+    applies_to: tenant_floor
+    evidence:
+      source: customer_side
+      deployment_environment: production
+    window:
+      tumbling_hours: 6
+      grace_minutes: 30
+    decision:
+      method: clopper_pearson_rational_v2
+      confidence: 0.95
+      false_alarm_budget: 0.05
+      horizon_days: 30
+      max_unresolved_fraction: 0.05
+      min_samples: 200
+    episode:
+      closure_windows: 2
+      closure_max_age_hours: 24
+input:
+  kind: lint
+expected:
+  diagnostics:
+  - code: unknown_tvl_version
+    severity: error
+  absent_diagnostics:
+  - declared_version_below_constructs

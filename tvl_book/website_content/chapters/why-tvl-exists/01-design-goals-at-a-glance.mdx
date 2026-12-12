@@ -20,7 +20,7 @@ opal_bridge: false
 - **Clear rule boundaries** separate structural design rules from operational preconditions over `env.context.*` (the numeric operating assumptions, such as provider price or baseline latency, declared under `environment.context`).
 - **Reusable evaluation hooks** keep metric definitions attached to objectives instead of scattered across scripts.
 - **Governed promotion** requires declared evidence before production changes roll out.
-- **Deterministic exports** make generated files and downstream artifacts reproducible in CI.
+- **Reproducible checks**: the reference tools read only the files you give them, so the same files give the same answer in CI.
 
 <ConceptCallout title="Night-Before-Launch Scenario" tone="example">
 

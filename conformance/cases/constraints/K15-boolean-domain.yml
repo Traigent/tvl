@@ -1,0 +1,12 @@
+id: K15
+description: "a boolean variable with domain [true] does not accept false, and the solver offers only true"
+rfc: "RFC 0015 section 2.10"
+tvars:
+  - {name: flag, type: bool, domain: [true]}
+structural: []
+expect:
+  structural: {exit: 0, status: passed, assignment: {flag: true}}
+  validate: {error_codes: []}
+  configs:
+    - {assignments: {flag: true}, ok: true}
+    - {assignments: {flag: false}, ok: false, codes: [domain_violation]}

@@ -69,7 +69,7 @@ Type "# Each error has a code for easy lookup"
 Enter
 Sleep 500ms
 
-Type "tvl explain E1002"
+Type "tvl explain empty_domain"
 Enter
 Sleep 2s
 

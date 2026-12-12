@@ -98,12 +98,17 @@ How many lines? In chapter 6, 16 tickets left a true 5-point gain undecided (NoD
 ```python
 import json, yaml
 from my_agent import run_agent  # your agent: one call per example
+from tvl.configuration import config_digest  # the same digest tvl-config-validate --json prints
 
-def evaluate(config_file, eval_set, out):
+def evaluate(module_file, config_file, eval_set, out):
+    module = yaml.safe_load(open(module_file))
     config = yaml.safe_load(open(config_file))
     examples = [json.loads(line) for line in open(eval_set)]
     scores = [1.0 if run_agent(config["assignments"], ex)["solved"] else 0.0 for ex in examples]
     bundle = {"bundle_id": out, "config_id": config["config_id"], "module_id": config["module_id"],
+              "evaluation": {"dataset": module["evaluation_set"]["dataset"], "seed": module["evaluation_set"]["seed"],
+                             "snapshot_id": module["environment"]["snapshot_id"],
+                             "config_digest": config_digest(config)},
               "objective_values": {"task_success_rate": {"samples": scores, "paired": True}}}
     yaml.safe_dump(bundle, open(out, "w"), sort_keys=False)
 ```
@@ -114,9 +119,10 @@ A complete bundle, for ten examples:
 
 The fields, in the format of the <Ref to="promotion-evidence" section="“Canonical measurement bundle”">promotion evidence contract</Ref>:
 
-- `module_id`, optional: a nonempty value must equal the module's `tvl.module`, or the gate reports an input error, not a decision. `config_id`, `bundle_id`: your labels.
+- `module_id`, required: it must equal the module's `tvl.module`, in both bundles and in the configuration, or the gate refuses and gives no decision. `config_id`, `bundle_id`: your labels.
+- `evaluation`: the evaluation set (`dataset`, and `seed` and `digest` when the module pins them), the environment `snapshot_id`, and in the candidate's bundle `config_digest`, the digest of the configuration measured (`tvl-config-validate --json` prints it). Both bundles must name the module's pinned evaluation, or the gate refuses (`evidence_mismatch`). The block is your evaluator's declaration: the gate cannot check that the numbers were measured that way.
 - `objective_values.<name>`, one per objective: either `samples`, one value per example, or `mean`, `std`, the standard deviation of those values (not of the mean), and `n`, the number of examples (<ChapterLink n={6} />). Add `paired: true` only when both bundles hold the same examples in the same order.
-- `chance_outcomes.<name>`: `violations` and `trials`. `monitor_outcomes.<name>` in TVL 1.3: `n` resolved units and `k` of them violating; optionally `u` unresolved, `pl` unplaceable and `complete` (<ChapterLink n={10} />). `summary`: anything else.
+- `chance_outcomes.<name>`: `violations` and `trials`, both stated. `monitor_outcomes.<name>` in TVL 1.3: `n` resolved units, `k` of them violating, `u` unresolved and `pl` unplaceable, all four stated, and `complete` for a zero-tolerance monitor (<ChapterLink n={10} />). A name the module does not declare is refused.
 
 File names and identifiers are yours: `.synthetic.` in the book's names marks simulator output, no suffix is required, and TVL never assigns ids; of the ids it reads, it only checks that `module_id` names the module.
 
@@ -127,19 +133,19 @@ File names and identifiers are yours: `.synthetic.` in the book's names marks si
 ```bash
 tvl-config-validate tvl/my-agent.tvl.yml tvl/configs/candidate.yml
 tvl-measure-validate tvl/my-agent.tvl.yml tvl/configs/candidate.yml out/candidate.measure.yml
-tvl-ci-gate tvl/my-agent.tvl.yml out/incumbent.measure.yml out/candidate.measure.yml --json
+tvl-ci-gate tvl/my-agent.tvl.yml out/incumbent.measure.yml out/candidate.measure.yml --config tvl/configs/candidate.yml --json
 ```
 
 <h2 id="ch13-ci">A CI job</h2>
 
-`book/support-bot/ci-example.yml` is a complete GitHub Actions workflow for the book's support bot. It is not one of the TVL repository's own workflows; its tests run the shell `run:` steps locally (not the installs) and statically check the installs, triggers and job dependencies; `uses:` steps are not exercised, and nothing runs on hosted Actions. Copy it and change the paths in `env` and the `on` filters. Its `gate` job runs: the install; the module checks; `tvl-config-validate` on both configurations; the evaluator on both (here the book's `evaluate.py`); `tvl-measure-validate` on both bundles, which also checks the bands and chance constraints; the gate; and an upload of the evidence. Any gate exit but 0 fails the job. The exit-2 cases differ in `gate.json`: Reject and NoDecision carry a `decision` and evidence; an unusable input has only an `error` (a legacy zero-trial bundle gives decision `Error`):
+`book/support-bot/ci-example.yml` is a complete GitHub Actions workflow for the book's support bot. It is not one of the TVL repository's own workflows; its tests run the shell `run:` steps locally (not the installs) and statically check the installs, triggers and job dependencies; `uses:` steps are not exercised, and nothing runs on hosted Actions. Copy it and change the paths in `env` and the `on` filters. Its `gate` job runs: the install; the module checks; `tvl-config-validate` on both configurations; the evaluator on both (here the book's `evaluate.py`); `tvl-measure-validate` on both bundles, which also checks the bands and chance constraints; the gate; and an upload of the evidence. Any gate exit but 0 fails the job. The exit-2 cases differ in `gate.json`: Reject and NoDecision carry a `decision` and evidence; an unusable input or a refusal (an invalid candidate configuration, a bundle that names another evaluation) has only an `error` and a `code`. A chance constraint with zero trials gives decision `Error`:
 
 | Gate exit | `decision` in `gate.json` | Meaning | What to do |
 |---|---|---|---|
 | 0 | `Promote` | The evidence supports the change. | Let the deploy run. |
 | 2 | `Reject` | A shown regression, a band missed, or a chance constraint not proved. | Read the reason; a chance constraint may need a larger evaluation. |
 | 2 | `NoDecision` | The evidence is too weak to decide, or a band is not shown to hold. | Plan a fresh, larger evaluation of fixed size. |
-| 2 | none: an `error` | An input is unusable; the step prints "No decision: …". | Fix the bundle or evaluator. |
+| 2 | none: an `error` | An input is unusable or refused; the step prints "No decision: …". | Fix the configuration, the bundle or the evaluator. |
 
 An excerpt of the workflow, where "…" marks lines left out:
 
@@ -155,7 +161,7 @@ on:
         run: |
           …
           tvl-ci-gate "$MODULE" "$EVIDENCE/incumbent.synthetic.measure.yml" \
-            "$EVIDENCE/candidate.synthetic.measure.yml" --json > "$EVIDENCE/gate.json" || status=$?
+            "$EVIDENCE/candidate.synthetic.measure.yml" --config "$CANDIDATE" --json > "$EVIDENCE/gate.json" || status=$?
           …
           exit "$status"
     …
@@ -177,7 +183,7 @@ A short script, left out above, prints the decision. Pin a commit in your instal
 1. **Change a knob.** Edit `candidate.yml`, or the module if the design space changes.
 2. **Check.** `tvl-validate`, `tvl-check-structural` and `tvl-config-validate`, in seconds.
 3. **Evaluate.** Tune on the tuning set; judge on the evaluation set.
-4. **Gate.** `tvl-ci-gate … --json`: text mode prints an empty `Reason:` for 1.2 modules.
+4. **Gate.** `tvl-ci-gate … --config … --json`: CI reads `decision` from the JSON.
 5. **Deploy.** Your own step, only after Promote; the candidate becomes the incumbent. Each CI run pays for two evaluations. Identical evidence in both bundles gives NoDecision (or Reject, if the candidate fails a band or a chance constraint) and fails the job. Gate only changes under `tvl/` (`paths: ['tvl/**']` on `pull_request` and `push`); deploy agent-code changes your usual way.
 
 On Reject or NoDecision, do not re-sample until it passes: each fresh evaluation is another chance for a false Promote (<ChapterLink n={6} />). Fix a new evaluation's size before you see results. For a production UNKNOWN (TVL 1.3), see <ChapterLink n={10} />.

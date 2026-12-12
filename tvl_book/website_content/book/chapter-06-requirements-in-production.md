@@ -10,12 +10,12 @@ they are well formed; the platform that runs your agent does the watching and th
 also evaluates promotion monitors from fully resolved counts (Story 3).
 
 !!! info "Which TVL version this chapter describes"
-    This chapter uses the runtime blocks introduced in TVL 1.3 (accepted 2026-10-21). TVL 1.4 and TVL 1.5, the latest
-    accepted version, add four things this chapter does not cover. Reactive outcomes let a response report that a repair
+    This chapter uses the runtime blocks introduced in TVL 1.3 (accepted 2026-10-21). TVL 1.4 and TVL 1.5 add four things this chapter does not cover, and the current
+    language version is TVL 1.9. Reactive outcomes let a response report that a repair
     failed, and notification guards add conditions to a `notify` rule
     ([RFC 0004](../../../formalization/rfc-0004-reactive-outcomes-and-guards.md)). Breach persistence notifies only
     after a requirement breached in a set number of recent windows, and census aggregates bound a sum or mean over every
-    unit in a window ([RFC 0005](../../../formalization/rfc-0005-persistence-and-census-aggregates.md)). The 1.3 constructs used here remain valid: the snippets are checked with the TVL 1.5
+    unit in a window ([RFC 0005](../../../formalization/rfc-0005-persistence-and-census-aggregates.md)). The 1.3 constructs used here remain valid: the snippets are checked with the
     reference tools by `tests/test_runtime_doc_snippets.py`.
 
 ```mermaid
@@ -318,35 +318,42 @@ monitors:
 `customer:groundedness` is a checker you bind yourself. It runs on your side; TVL knows only its name and its list of labels. TVL has no built-in definition of groundedness: your checker decides which answers get the label `ungrounded`, and each answer with a label in `label_in` counts as a violation.
 
 The evaluation harness writes the candidate's measurement bundle with counts under `monitor_outcomes`, named after
-the **promotion monitors**. `n` counts resolved units and `k` those that violate; optional `u` and `pl` count
-unresolved and unplaceable units (both default to zero). The harness's `complete: true` attests full coverage of
-the evaluation set; TVL does not infer it from clean counts.
+the **promotion monitors**. `n` counts resolved units, `k` those that violate, `u` the unresolved and `pl` the unplaceable units. All four are
+stated: a count that is not stated is never read as zero. A zero-tolerance monitor also states `complete`. The harness's
+`complete: true` attests full coverage of the evaluation set; TVL does not infer it from clean counts.
 
 <!-- snippet: candidate-7 kind=yaml-plain -->
 ```yaml
 bundle_id: candidate-7
+config_id: candidate-7.config
+module_id: campus.orientation.latency
+evaluation:
+  dataset: campus_faq_eval_v2
+  snapshot_id: "2026-10-16T00:00:00Z"
+  config_digest: "e72522b0a3a729a5d46d902b49ffbbc67ece217df3f59c04414a304eb7e6c1ad"
 objective_values:
   answer_quality: { mean: 0.86, std: 0.05, n: 200 }
 monitor_outcomes:
-  grounded_answers_gate: { n: 500, k: 5 }
-  no_crm_delete_gate: { n: 500, k: 0, complete: true }
+  grounded_answers_gate: { n: 500, k: 5, u: 0, pl: 0 }
+  no_crm_delete_gate: { n: 500, k: 0, u: 0, pl: 0, complete: true }
 ```
 
-To try the gate, save the header of Story 1's module (everything above its `requirements:` line) followed by the fragment above as `campus.tvl.yml`, and save the incumbent's measurement bundle, shaped like `candidate-7`, as `incumbent.yml` and the bundle above as `candidate.yml`. Then `tvl-ci-gate campus.tvl.yml incumbent.yml candidate.yml` joins those monitors with the gate you already had.
-Assuming the legacy gate passes and counts have no unresolved or unplaceable units:
+To try the gate, save the header of Story 1's module (everything above its `requirements:` line) followed by the fragment above as `campus.tvl.yml`. Save the candidate's configuration (`config_id: candidate-7.config`, `module_id: campus.orientation.latency`, and `model: m_large` under `assignments`) as `candidate.config.yml`; `tvl-config-validate campus.tvl.yml candidate.config.yml --json` prints its `config_digest`, which the candidate's bundle repeats under `evaluation`. Save the incumbent's measurement bundle, shaped like `candidate-7`, as `incumbent.yml` and the bundle above as `candidate.yml`. Then `tvl-ci-gate campus.tvl.yml incumbent.yml candidate.yml --config candidate.config.yml` joins those monitors with the gate you already had. The gate checks that both bundles name the module's evaluation set and snapshot; it cannot check that the counts are true.
+Assuming the legacy gate passes and counts have no unresolved or unplaceable units (`u: 0, pl: 0`):
 
 | `grounded_answers_gate` | `no_crm_delete_gate` | Gate result |
 |---|---|---|
 | `n: 500, k: 5` (1%) | `k: 0, complete: true` | `Promote` |
-| `n: 500, k: 60` (12%) | `k: 0, complete: true` | `Reject`: "Promotion monitors breached: grounded_answers_gate" |
-| `n: 100, k: 8` (8%) | `k: 0, complete: true` | `NoDecision`: "Promotion monitors inconclusive: grounded_answers_gate" |
-| `n: 500, k: 5` | `k: 0` (no `complete`) | `NoDecision`: nobody attested that the evaluation set ran to the end |
+| `n: 500, k: 60` (12%) | `k: 0, complete: true` | `Reject`: "Promotion monitors breached" |
+| `n: 100, k: 8` (8%) | `k: 0, complete: true` | `NoDecision`: "Promotion monitors inconclusive" |
+| `n: 500, k: 5` | `k: 0` (no `complete`) | not promotion-ready, `missing_monitor_counts` (exit 2, no decision): a zero-tolerance monitor states `complete` |
+| `n: 500, k: 5` | `k: 0, complete: false` | `NoDecision`: nobody attested that the evaluation set ran to the end |
 | `n: 500, k: 5` | `k: 1, complete: true` | `Reject`: one forbidden call |
 | no entry for a monitor | | not promotion-ready, `missing_monitor_counts` (exit 2) |
 
 If either `u > 0` or `pl > 0`, the TVL gate instead returns `UNKNOWN(engine_required)` for that monitor,
 mapped to `NoDecision`, even with `k > 0`. An evaluator outside TVL is needed for partial evidence. Zero tolerance
-also needs `complete: true`; without it that monitor is `UNKNOWN(incomplete)`. A `Reject` from any other monitor
+also needs `complete: true`; with `complete: false` that monitor is `UNKNOWN(incomplete)`. A `Reject` from any other monitor
 or the legacy gate still wins the combined decision.
 
 The third row is the useful one. 8 bad answers in 100 is not good enough to promote and not bad enough to reject, so the monitor says `NoDecision`
@@ -460,7 +467,7 @@ tvl-compose campus-latency.tvl.yml --pack platform-floors.pack.yml --validate -o
 # Composed: campus-composed.tvl.yml
 ```
 
-A pack can only **tighten**. Our module says 5% and the floor says 10%, so the module is stricter and passes; the floor's monitor is merged into ours.
+A pack can only **tighten**. Our module says 5% and the floor says 10%, so the module is stricter and passes; the floor's monitor is merged into ours. The exception is `min_samples`: on a monitor that a floor matches it must equal the floor's (here 200), or be left out to inherit it. A larger value is `floor_min_samples_mismatch`, because below `min_samples` a window is `UNKNOWN(insufficient)` and never `BREACHED`, so a larger value would hide the floor's breach verdict. `max_unresolved_fraction` is treated the same way (`floor_max_unresolved_fraction_mismatch`): lowering it could hide the breach. A floor is enforced against the packs you give the command that runs: the composed file carries no record of its floors.
 Change our `max_rate` to `0.20` and composition fails with `requirement_weaker_than_floor`. Change our window to 3 hours and it fails with
 `evaluation_schedule_mismatch`, because comparing monitors with different schedules would compare different questions. Packs never activate by themselves: you
 hand them to the tools, and in production an authorized person activates one.
@@ -484,7 +491,7 @@ TVL's 1.3 vocabulary is deliberately small and sealed. Things people ask for tha
 4. Each recovery promise is at least `closure_windows * tumbling_hours` hours.
 5. Each guard has an `on_check_error` you chose on purpose.
 6. Each action that needs approval (`optimize`, `rollback`, `throttle`, `degrade`, `suspend`) has an approval path that exists in your platform: a human approver, or, where you use `standing` approval, someone who signs the grant. (`notify`, `open_next_step` and the local guards need none.)
-7. You compose with your organization's packs before you compile, and the result still validates.
+7. You compose with your organization's packs before you compile, give the same packs to `tvl-compile-runtime`, and the result still validates.
 
 ## Break it on purpose
 

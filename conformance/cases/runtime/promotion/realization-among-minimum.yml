@@ -133,9 +133,13 @@ input:
   outcomes:
   - n: 9
     k: 0
+    u: 0
+    pl: 0
     complete: true
   - n: 15
     k: 0
+    u: 0
+    pl: 0
     complete: true
 expected:
   monitor_results:

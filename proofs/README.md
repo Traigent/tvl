@@ -5,7 +5,7 @@ satisfiability modulo theories (SMT) solvers, and dominance),
 proofs for the declarative core of OPAL (the language of the OPAL appendix of the TVL
 paper manuscript; [OPALCORE_README.md](OPALCORE_README.md) defines what is modelled), and Lean models for the runtime extensions: TVL 1.3
 (RFC 0003), TVL 1.4 reactive guards (RFC 0004, `Guards.lean`) and TVL 1.5 persistence
-(RFC 0005, `Persistence.lean`). All three versions are accepted; TVL 1.5 is the latest.
+(RFC 0005, `Persistence.lean`). The Lean models cover these three versions; the language itself is at TVL 1.9.
 The Lean models cover only the statements listed in [PROOF_SUMMARY.md](PROOF_SUMMARY.md),
 some of which remain OPEN.
 
@@ -39,6 +39,7 @@ proofs/
 └── TVL/
     ├── Basic.lean, Types.lean, TypeSoundness.lean
     ├── SMTEncoding.lean, Dominance.lean, OPALCore.lean
+    ├── SMTWitness.lean, HypothesisInstances.lean   # non-vacuity examples
     ├── Gate.lean
     └── Runtime/
         ├── History.lean          # complete-history predicates
@@ -84,7 +85,24 @@ rg -n '^import' Main.lean TVL --glob '*.lean'
 ## Current Status
 
 - `TVL.TypeSoundness`: mechanized
-- `TVL.SMTEncoding`: mechanized with documented edge-case assumptions
+- `TVL.SMTEncoding`: `smt_encoding_soundness` and `satisfiability_preservation` are proved, conditional on a typing
+  context, a well-typed formula, a decoder that is well formed relative to that context, an SMT model that is
+  defined on every variable of the formula (`ModelDefinedOn`; without it `x ∈ []` is true in the encoding and
+  undefined in TVL), and a decoder that gives an integer value to every variable used in a comparison
+  (`FormulaNumericInvariant`). `satisfiability_preservation` also assumes an encoder that is total on domain values
+  and round-trips through the decoder on them (`DomainRoundtrip`), and states its result for models that decode into
+  the declared domains (`ModelInDomainOn`). `proofs/PROOF_SUMMARY.md` states all of them. Domain assertions,
+  precision alignment (`DomainPrecisionAligned` is never used) and semantics Lemma 8.1 are not mechanized, and
+  nothing here covers the Python encoder.
+- `TVL.SMTWitness`: a concrete decoder (boolean, one-value boolean, integer, float grid, enum) that meets those
+  hypotheses, with both theorems applied to it. An earlier decoder hypothesis could not be met by any decoder
+  (review finding F-001), so the theorems said nothing; `lake build` fails if the hypotheses stop holding for this decoder. It is a total mathematical function, not evidence about the Python decoder.
+- `TVL.HypothesisInstances`: `example`s showing the hypotheses of `type_soundness`, `normalized_diff_composition`,
+  `tail_mono_p`, `binomial_good_window`, `binomial_bad_window`, `bad_lower_bound`, `horizon_false_alarm` and
+  `backend_profile_roundtrip` have instances.
+- Theorem 12.2 (`structural_projection`): Lean proves only identities between stored legacy fields and their
+  projection, by construction. It does not relate source-level extended-module semantics to erasure, and the
+  statement that runtime names do not occur in the context or generated variables is not proved.
 - `TVL.Dominance`: mechanized
 - `TVL.OPALCore`: mechanized declarative core with nested template argument soundness/completeness
 

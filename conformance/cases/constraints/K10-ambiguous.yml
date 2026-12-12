@@ -1,0 +1,15 @@
+id: K10
+description: "model = large with large both a declared variable and a value of model is ambiguous_bare_word"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: model, type: "enum[str]", domain: [small, large]}
+  - {name: large, type: "enum[str]", domain: [small, large]}
+structural:
+  - "model = large"
+expect:
+  structural: {exit: 2, status: error, code: ambiguous_bare_word}
+  validate: {error_codes: [ambiguous_bare_word]}
+  configs:
+    - assignments: {model: large, large: large}
+      ok: false
+      codes: [ambiguous_bare_word]

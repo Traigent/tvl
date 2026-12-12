@@ -12,11 +12,12 @@ from __future__ import annotations
 
 from fractions import Fraction
 import math
+import re
 from typing import Any
 
 import yaml
 
-from .model import literal_limit_violation
+from .model import bounded_fraction, exact_to_str, literal_limit_violation
 
 # Reject raw inputs larger than this before parsing. TVL specs are tiny; a few
 # megabytes is a generous ceiling that still stops a pathological input early.
@@ -80,8 +81,47 @@ class _YAMLFloat(float):
         return _YAMLFloat(float(self), self._raw_lexeme, unrecoverable=self._unrecoverable_decimal)
 
 
-yaml.SafeDumper.add_representer(_YAMLFloat, yaml.SafeDumper.represent_float)
-yaml.Dumper.add_representer(_YAMLFloat, yaml.Dumper.represent_float)
+def is_inexact_float(value: Any) -> bool:
+    """True for a float that is not the number it was written as: the YAML text had digits binary64
+    cannot hold, so ``repr(value)`` (and any JSON written from it) names another number."""
+    return isinstance(value, float) and getattr(value, "_unrecoverable_decimal", False)
+
+
+def _represent_yaml_float(dumper: Any, data: _YAMLFloat) -> Any:
+    """Write a number the loader kept as text with that exact value, never its binary64 neighbour.
+
+    A decimal that binary64 cannot hold is written as the exact decimal of its source text (always with a point, so it
+    reads back as a float again and gives the same exact value); every other float is written as before.
+    """
+    if data._unrecoverable_decimal:
+        try:
+            text = exact_to_str(bounded_fraction(data._raw_lexeme))
+        except ValueError:  # a form the exact reader does not take (a sexagesimal float): keep its text
+            return dumper.represent_scalar("tag:yaml.org,2002:float", data._raw_lexeme)
+        if "/" not in text:
+            if "." not in text:
+                text += ".0"
+            if literal_limit_violation(text) is not None:
+                # The fixed spelling of a large or small value can hold more digits than the reader accepts (zeros
+                # included); the same value is written as significand and exponent, which the reader takes again.
+                text = _scientific_text(data._raw_lexeme)
+            return dumper.represent_scalar("tag:yaml.org,2002:float", text)
+    return dumper.represent_float(data)
+
+
+def _scientific_text(raw_lexeme: str) -> str:
+    """The exact value of ``raw_lexeme`` as ``d.ddde+XX``: its significant digits only, always with a point and a signed exponent."""
+    from decimal import Decimal
+
+    sign, digits, exponent = Decimal(raw_lexeme.replace("_", "")).as_tuple()
+    text = "".join(str(d) for d in digits).rstrip("0") or "0"
+    exponent += len("".join(str(d) for d in digits)) - 1
+    mantissa = text[0] + "." + (text[1:] or "0")
+    return f"{'-' if sign else ''}{mantissa}e{'+' if exponent >= 0 else '-'}{abs(exponent)}"
+
+
+yaml.SafeDumper.add_representer(_YAMLFloat, _represent_yaml_float)
+yaml.Dumper.add_representer(_YAMLFloat, _represent_yaml_float)
 
 
 class _BoundedSafeLoader(yaml.SafeLoader):
@@ -254,6 +294,15 @@ class _BoundedSafeLoader(yaml.SafeLoader):
 _BoundedSafeLoader.add_constructor(
     "tag:yaml.org,2002:float",
     _BoundedSafeLoader.construct_yaml_float,
+)
+
+# PyYAML's float rule needs a decimal point, so a plain ``1e-3`` would load as text. The TVL number grammar
+# (``-?[0-9]+(.[0-9]+)?(e[+-]?[0-9]+)?``, either case of ``e``) names it a number, so it loads as one
+# everywhere. A quoted ``"1e-3"`` is still text.
+_BoundedSafeLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(r"^-?[0-9]+(?:\.[0-9]+)?[eE][+-]?[0-9]+$"),
+    list("-0123456789"),
 )
 
 

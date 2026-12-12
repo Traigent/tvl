@@ -844,7 +844,7 @@ CASES = [('narrow_identical',
     'Overlay validation failed:\n'
     "  constraints.structural: clause 'model = a' was dropped by the overlay. If the narrowed "
     'domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise '
-    'restate it (or replace it with a strictly tighter bound on the same symbol).')))),
+    'restate it.')))),
  ('compose_safety_waived',
   'compose',
   ({'base.tvl.yml': {'tvl': {'module': 'm'},
@@ -883,7 +883,7 @@ CASES = [('narrow_identical',
     "  Budget 'max_trials': cannot increase from 10 to 50\n"
     "  constraints.structural: clause 'model = a' was dropped by the overlay. If the narrowed "
     'domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise '
-    'restate it (or replace it with a strictly tighter bound on the same symbol).')))),
+    'restate it.')))),
  ('compose_chain',
   'compose',
   ({'base.tvl.yml': {'tvl': {'module': 'm'},
@@ -1228,7 +1228,7 @@ CASES = [('narrow_identical',
     "  waives entry for 'a' is missing 'reason'. A waiver must say why the clause was dropped.\n"
     "  constraints.structural: clause 'model = a' was dropped by the overlay. If the narrowed "
     'domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise '
-    'restate it (or replace it with a strictly tighter bound on the same symbol).'))))]
+    'restate it.'))))]
 
 
 @pytest.mark.parametrize("case_id,fn,args,kwargs,expected", CASES, ids=[c[0] for c in CASES])

@@ -1,0 +1,17 @@
+id: K05
+description: "temperature < 1e-3 is accepted and equals temperature < 0.001"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: temperature, type: float, domain: {range: [0.0, 1.0], resolution: 0.0005}}
+structural:
+  - "temperature < 1e-3"
+variant_structural:
+  - "temperature < 0.001"
+expect:
+  structural: {exit: 0, status: passed}
+  validate: {error_codes: []}
+  configs:
+    - {assignments: {temperature: 0.0}, ok: true}
+    - {assignments: {temperature: 0.0005}, ok: true}
+    - {assignments: {temperature: 0.001}, ok: false, codes: [constraint_failed]}
+    - {assignments: {temperature: 0.5}, ok: false, codes: [constraint_failed]}

@@ -104,7 +104,7 @@ def _docs(out: str) -> list[dict[str, Any]]:
             assert isinstance(doc["durationMs"], int) and doc["durationMs"] >= 0
             doc["durationMs"] = "<ms>"
         if doc.get("witnessId") is not None:
-            assert doc["witnessId"].startswith("w-") and len(doc["witnessId"]) == 8
+            assert doc["witnessId"].startswith("w-") and len(doc["witnessId"]) == 18
             doc["witnessId"] = "<w>"
         docs.append(doc)
     return docs
@@ -198,7 +198,7 @@ def test_text_schema_error(monkeypatch, capsys, tmp_path) -> None:
 def test_text_structural_parse_error(monkeypatch, capsys, tmp_path) -> None:
     code, out, err = _run(monkeypatch, capsys, str(_write(tmp_path, BAD)))
     assert (code, out) == (2, "")
-    assert err.startswith("Error: invalid structural constraint: ")
+    assert err.startswith("Error: invalid structural constraint (invalid_structural_expression): ")
 
 
 # --- json mode -------------------------------------------------------------- #
@@ -291,6 +291,10 @@ def test_json_structural_parse_error(monkeypatch, capsys, tmp_path) -> None:
     doc = docs[0]
     assert doc["error"].startswith("invalid structural constraint: ")
     doc["error"] = "<e>"
+    # The complete issue list of the module's constraints (the one the linter and the configuration check report).
+    assert [(i["code"], i["constraint_index"], i["path"]) for i in doc.pop("issues")] == [
+        ("invalid_structural_expression", 0, ["constraints", "structural", 0, "when"])
+    ]
     assert doc == {
         "schemaVersion": "1.0",
         "kind": "PhaseResult",
@@ -298,6 +302,7 @@ def test_json_structural_parse_error(monkeypatch, capsys, tmp_path) -> None:
         "ok": False,
         "status": "error",
         "error": "<e>",
+        "code": "invalid_structural_expression",
         "assignment": None,
         "unsat_core": None,
         "repair_candidates": [],
@@ -322,7 +327,7 @@ def _write_reversed(tmp_path: Path) -> Path:
 def test_text_reversed_range_exits_2(monkeypatch, capsys, tmp_path) -> None:
     code, out, err = _run(monkeypatch, capsys, str(_write_reversed(tmp_path)))
     assert (code, out) == (2, "")
-    assert err.startswith("Error: invalid domain: ")
+    assert err.startswith("Error: invalid domain (invalid_domain): ")
     assert "empty" in err and "Traceback" not in err
 
 
@@ -384,13 +389,15 @@ def test_json_candidate_sat_with_unsortable_assignment(monkeypatch, capsys, tmp_
     assert _docs(out)[0]["witnessId"] is None
 
 
-def test_json_candidate_sat_with_unhashable_assignment_raises(monkeypatch, capsys, tmp_path) -> None:
+def test_json_candidate_sat_with_list_valued_assignment_gets_witness_id(monkeypatch, capsys, tmp_path) -> None:
+    # Before #250 hash() of a list value raised TypeError; the JSON digest handles it.
     module = str(_write(tmp_path, SAT))
     cand = _candidate(tmp_path, {"id": "c", "edits": []})
     monkeypatch.setattr(cli, "check_structural", lambda m: StructuralResult(ok=True, assignment={"a": [1]}, unsat_core=None))
-    monkeypatch.setattr(sys, "argv", ["x", module, "--json", "--candidate-file", str(cand)])
-    with pytest.raises(TypeError, match="unhashable"):
-        cli.main()
+    code, out, _ = _run(monkeypatch, capsys, module, "--json", "--candidate-file", str(cand))
+    assert code == 0
+    assert cli._build_witness_id({"a": [1]}) in out
+    assert _docs(out)[0]["witnessId"] == "<w>"
 
 
 def test_text_candidate_mode_prints_text_only(monkeypatch, capsys, tmp_path) -> None:

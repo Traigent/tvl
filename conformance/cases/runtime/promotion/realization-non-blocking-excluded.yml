@@ -129,10 +129,14 @@ input:
     R1_gate:
       n: 29
       k: 10
+      u: 0
+      pl: 0
       complete: true
     R4_gate:
       n: 12
       k: 0
+      u: 0
+      pl: 0
       complete: true
     R6_gate:
       n: 40

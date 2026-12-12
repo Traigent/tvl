@@ -1,0 +1,49 @@
+case_format: tvl-runtime-case/1
+family: composition
+description: 'an overlay may not replace the clause (n = 1 => n = 2) => n = 3 by n
+  = 1 => (n = 2 => n = 3): they are different formulas'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#25
+base:
+  tvl:
+    module: conformance.runtime
+  tvl_version: '1.3'
+  environment:
+    snapshot_id: '2026-10-16T00:00:00Z'
+  evaluation_set:
+    dataset: test://runtime
+  tvars:
+  - name: n
+    type: enum[int]
+    domain:
+    - 1
+    - 2
+    - 3
+  objectives:
+  - name: quality
+    direction: maximize
+  promotion_policy:
+    dominance: epsilon_pareto
+    alpha: 0.05
+    min_effect:
+      quality: 0.02
+  requirements: []
+  monitors: []
+  constraints:
+    structural:
+    - when: n = 1 => n = 2
+      then: n = 3
+overlay:
+  _tvl_overlay:
+    extends: pack.yml
+  overrides:
+    constraints:
+      structural:
+      - expr: n = 1 => n = 2 => n = 3
+input:
+  kind: toolchain
+  entrypoint: tvl-compose
+  reader: v1_3
+  arguments: []
+expected:
+  exit_code: 2

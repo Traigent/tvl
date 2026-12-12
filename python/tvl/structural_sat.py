@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 try:  # pragma: no cover - optional dependency
     from ortools.sat.python import cp_model  # type: ignore
@@ -18,15 +18,21 @@ from .model import (
     bounded_fraction,
     exact_to_str,
     extract_domains,
-    _exact,
+    is_plain_number,
+    numeric_key,
+    value_key,
 )
+from .constraint_analysis import analyse_structural, structural_section
+from .versions import check_declared_version
+from .constraint_typing import CVAR_IN_CONSTRAINT, TYPE_MISMATCH, UNDECLARED_TVAR, variable_types
 from .structural_parser import (
     DNF,
     MAX_DNF_CLAUSES,
     Literal,
     StructuralParseError,
     clause_to_string,
-    parse_expression,
+    formula_dnf,
+    implication,
 )
 
 
@@ -56,7 +62,6 @@ class Condition:
     exact: Optional[Fraction] = None
     # True for a bound that came from lowering an interval ``a <= x <= b`` (T-Interval), which
     # types its bounds only by ``a <= b``; a direct comparison needs ``n : elem(τ)`` (T-Cmp).
-    from_interval: bool = False
 
     def __post_init__(self) -> None:
         if self.exact is None and self.rhs_ident is None and _is_plain_number(self.value):
@@ -102,7 +107,6 @@ ENCODING_OVERFLOW_CODE = "structural_encoding_overflow"
 SOLVER_INCONCLUSIVE_CODE = "structural_solver_inconclusive"
 WITNESS_UNVERIFIED_CODE = "structural_witness_unverified"
 WITNESS_TOO_LARGE_CODE = "structural_witness_too_large"
-ILL_TYPED_CODE = "structural_ill_typed_atom"
 NON_FINITE_CODE = "structural_non_finite_domain"
 UNRESOLVED_DOMAIN_CODE = "structural_unresolved_domain"
 PAIR_TABLE_TOO_LARGE_CODE = "structural_pair_table_too_large"
@@ -120,6 +124,17 @@ _MAX_PAIR_TABLE = 1_000_000
 # are free), and nest at most this deep; both are counted by identity BEFORE any key is built.
 _MAX_VALUE_NODES = 1_000_000
 _MAX_VALUE_DEPTH = 100
+
+
+def _issues_error(issues: List[Dict[str, Any]]) -> StructuralParseError:
+    """The refusal of a module whose constraints have issues: ``.issues`` is the complete list, in order.
+
+    ``code`` and the message are those of the first issue (the exception every caller already
+    handles); the other tools report the same list (:func:`tvl.constraint_analysis.analyse_structural`).
+    """
+    error = StructuralParseError(issues[0]["message"], code=issues[0]["code"])
+    error.issues = issues  # type: ignore[attr-defined]
+    return error
 
 
 class _EncodingOverflow(Exception):
@@ -182,6 +197,11 @@ def _undecided(code: str, message: str) -> "UndecidedStructuralResult":
     )
 
 
+def _undecided_with(issues: List[Dict[str, Any]]) -> "UndecidedStructuralResult":
+    """Undecided because the formulas are ill typed: the complete list of issues, as every tool reports it."""
+    return UndecidedStructuralResult(ok=False, assignment=None, unsat_core=None, undecided=True, issues=list(issues))
+
+
 def _overflow_result(variable: str) -> "UndecidedStructuralResult":
     return _undecided(
         ENCODING_OVERFLOW_CODE,
@@ -191,19 +211,8 @@ def _overflow_result(variable: str) -> "UndecidedStructuralResult":
     )
 
 
-def _is_plain_number(v: Any) -> bool:
-    return isinstance(v, (int, float, Fraction)) and not isinstance(v, bool)
-
-
-def _num(v: Any) -> Any:
-    """Comparison key of a number: its exact rational when finite, else the float itself.
-
-    ``Fraction`` compares exactly against +-inf and is never equal to NaN, so mixing the
-    two keeps IEEE semantics for non-finite values and exact semantics for the rest.
-    """
-    if isinstance(v, float) and not math.isfinite(v):
-        return v
-    return _exact(v)
+_is_plain_number = is_plain_number
+_num = numeric_key
 
 
 def _sat_result(
@@ -271,27 +280,14 @@ def _exact_value(v: Any) -> Any:
 
 
 def _domain_member(domain: Domain, value: Any) -> bool:
-    """True iff ``value`` is EXACTLY a member of ``domain`` (Definition 3.6)."""
-    if domain.kind == "bool":
-        return isinstance(value, bool)
-    if domain.kind == "enum":
-        key = _atom_key(value)
-        return any(_atom_key(member) == key for member in domain.values or [])
-    if domain.kind not in _NUMERIC_KINDS or not _is_plain_number(value):
-        return False
+    """True iff ``value`` is EXACTLY a member of ``domain`` (Definition 3.6): the one membership test.
+
+    It is :meth:`Domain.contains`, which the configuration checker and the linter use too; a
+    non-finite number is no member.
+    """
     if isinstance(value, float) and not math.isfinite(value):
         return False
-    if domain.kind == "int" and not domain.gridded:
-        if not (isinstance(value, int) or _exact(value).denominator == 1):
-            return False
-        index = int(_exact(value))
-    else:
-        grid_index = domain.grid_index(value)
-        if grid_index.denominator != 1:
-            return False
-        index = int(grid_index)
-    lower, upper = domain.index_lower(), domain.index_upper()
-    return (lower is None or index >= lower) and (upper is None or index <= upper)
+    return domain.contains(value)
 
 
 def _index_bounds(domain: Domain) -> Tuple[int, int]:
@@ -320,6 +316,11 @@ def build_structural_model(module: Dict[str, Any]) -> StructuralModel:
         _dedupe_enum_values(domain)
     model = cp_model.CpModel() if cp_model is not None else None
     variables: Dict[str, Any] = {}
+    # The one type check (tvl.constraint_typing) runs over every atom, whatever the solver does.
+    typed = variable_types(module.get("tvars", {}))
+    cvar_names = {
+        d["name"] for d in (module.get("cvars") or []) if isinstance(d, dict) and isinstance(d.get("name"), str)
+    }
 
     if cp_model is not None:
         for path, domain in domains.items():
@@ -336,41 +337,31 @@ def build_structural_model(module: Dict[str, Any]) -> StructuralModel:
                     raise _EncodingOverflow(path)
                 variables[path] = model.NewIntVar(lower, upper, f"{path}_val")
             elif domain.kind == "bool":
-                variables[path] = model.NewBoolVar(f"{path}_bool")
+                # Exactly the declared values: [true] is the constant 1, never a free boolean.
+                low, high = int(min(domain.bool_values)), int(max(domain.bool_values))
+                variables[path] = model.NewIntVar(low, high, f"{path}_bool")
             else:
                 raise ValueError(f"Unsupported domain kind: {domain.kind}")
 
+    # The one reading of the constraints (tvl.constraint_analysis): every issue of every formula,
+    # the list the linter and the configuration checker report too. An implication is joined from
+    # the parsed ``when`` and ``then`` trees, never from text.
+    analysis = analyse_structural(structural_section(module), typed, cvar_names)
+    if analysis.issues:
+        raise _issues_error(analysis.issues)
     expressions: List[Expression] = []
-    tvar_names = set(domains.keys())
-    structural_section = (module.get("constraints") or {}).get("structural") or []
-    for idx, entry in enumerate(structural_section):
-        if not isinstance(entry, dict):
-            raise StructuralParseError(
-                f"Structural constraint at index {idx} must be an object, got {entry!r}"
-            )
-        when_expr = entry.get("when")
-        then_expr = entry.get("then")
-        expr_expr = entry.get("expr")
-        extra_keys = set(entry.keys()) - {"when", "then", "expr"}
-        has_when_then = when_expr is not None and then_expr is not None
-        has_expr = expr_expr is not None
-        # Mirror the grammar's oneOf({when,then} | {expr}) + additionalProperties:
-        # false (spec/grammar/tvl.schema.json, constraints.structural items): reject
-        # loudly instead of silently dropping the entry from the SAT model — the
-        # exact fail-open class this closes for tvl-check-structural (issue #15).
-        if extra_keys or has_when_then == has_expr:
-            raise StructuralParseError(
-                f"Structural constraint at index {idx} does not match the required "
-                f"{{when, then}} or {{expr}} shape (extra keys: {sorted(extra_keys)!r}): {entry!r}"
-            )
-        if has_when_then:
-            expression_text = f"not ({when_expr}) or ({then_expr})"
+    for record in analysis.entries:
+        idx = record.index
+        if "expr" in record.formulas:
+            tree = record.formulas["expr"].tree
+            expression_text = module["constraints"]["structural"][idx]["expr"]
         else:
-            expression_text = expr_expr
-
-        dnf = parse_expression(expression_text)
+            tree = implication(record.formulas["when"].tree, record.formulas["then"].tree)
+            entry = module["constraints"]["structural"][idx]
+            expression_text = f"{entry['when']} => {entry['then']}"
+        dnf = formula_dnf(tree)
         try:
-            expanded = _expand_dnf(dnf, tvar_names)
+            expanded = _expand_dnf(dnf, domains)
         except _ExpansionTooLarge as exc:
             exc.path = ["constraints", "structural", idx]
             raise
@@ -388,13 +379,25 @@ def build_structural_model(module: Dict[str, Any]) -> StructuralModel:
     return StructuralModel(model=model, domains=domains, variables=variables, expressions=expressions)
 
 
+_UNDECIDED_TYPING_CODES = frozenset({TYPE_MISMATCH, UNDECLARED_TVAR, CVAR_IN_CONSTRAINT})
+
+
 def check_structural(module: Dict[str, Any]) -> StructuralResult:
+    check_declared_version(module)
     non_finite = _non_finite_issue(module.get("tvars", {}))
     if non_finite is not None:
         return _undecided(NON_FINITE_CODE, non_finite)
     try:
-        structural = build_structural_model(module)
-        problem = _typing_problem(structural.domains, structural.expressions)
+        try:
+            structural = build_structural_model(module)
+        except StructuralParseError as exc:
+            # An ill-typed atom has no truth value to give either backend (fixing it to false made
+            # its negation false too), so the module is undecided; any other refusal is an error.
+            issues = getattr(exc, "issues", None)
+            if not issues or any(issue["code"] not in _UNDECIDED_TYPING_CODES for issue in issues):
+                raise
+            return _undecided_with(issues)
+        problem = _unresolved_reference(structural.domains, structural.expressions)
         if problem is not None:
             return _undecided(*problem)
         if cp_model is None:
@@ -505,6 +508,11 @@ def _unsat_core_result(expressions: List[Expression], unsat_core_vars: Any) -> S
     return StructuralResult(ok=False, assignment=None, unsat_core=unsat_info, core_metadata=core_metadata)
 
 
+def _spelling(operator: str) -> str:
+    """The operator as constraint text is written (equality is ``=``; ``==`` is a parse error)."""
+    return "=" if operator == "==" else operator
+
+
 def _record_core_expression(
     expr: Expression, unsat_info: List[Dict[str, Any]], core_metadata: Dict[str, Any]
 ) -> None:
@@ -522,7 +530,7 @@ def _record_core_expression(
         }
     )
     for clause in expr.expanded_clauses:
-        clause_repr = [f"{cond.ident} {cond.operator} {cond.value}" for cond in clause]
+        clause_repr = [f"{cond.ident} {_spelling(cond.operator)} {cond.value}" for cond in clause]
         core_metadata["clauses"].append(clause_repr)
         for cond in clause:
             core_metadata["variables"].add(cond.ident)
@@ -626,335 +634,61 @@ def _dedupe_enum_values(domain: Domain) -> None:
         domain.values = unique
 
 
-def _element_class(domain: Domain) -> str:
-    """Element type class of a domain: ``num``, ``bool``, ``enum`` (non-numeric) or ``unresolved``."""
-    if domain.kind in _NUMERIC_KINDS:
-        return "num"
-    if domain.kind == "bool":
-        return "bool"
-    # Registry status is declaration provenance (Domain.unresolved), never a value's
-    # spelling: an explicit enum member "__registry_unresolved_x" is an ordinary string.
-    if domain.unresolved or not domain.values:
-        return "unresolved"
-    return "num" if _is_numeric_enum(domain) else "enum"
+def _unresolved_reference(domains: Dict[str, Domain], expressions: List[Expression]) -> Optional[Tuple[str, str]]:
+    """``(code, message)`` for the first atom over a registry domain that has no values here.
 
-
-def _numeric_type(domain: Domain) -> Optional[str]:
-    """``int`` or ``float`` for a numeric domain, else None.
-
-    A range domain has its declared kind; an enum its declared element type. Only a domain
-    that states none (legacy dict-form tvars) falls back to its values: ``float`` iff some
-    member is a float.
-    """
-    if domain.kind in _NUMERIC_KINDS:
-        return domain.kind
-    if domain.kind == "enum" and _is_numeric_enum(domain):
-        if domain.elem_type in ("int", "float"):
-            return domain.elem_type  # the declared elem(τ), never inferred from the values
-        return "float" if any(isinstance(v, float) for v in domain.values or []) else "int"
-    return None
-
-
-def _typing_problem(domains: Dict[str, Domain], expressions: List[Expression]) -> Optional[Tuple[str, str]]:
-    """``(code, message)`` for the first atom the checker must not decide, else None.
-
-    The encoder and the evaluator agree exactly on well-typed atoms (formal semantics
-    T-Eq/T-Neq/T-Cmp/T-TVarEq). An ill-typed atom, an unknown identifier, or an atom over an
-    unresolved registry domain has no sound truth value to give either backend: fixing it to
-    false made its negation false too (e.g. ``not (ghost == 1)`` reported UNSAT), so the
-    module is reported undecided instead.
+    Types are decided before this point (:mod:`tvl.constraint_typing`). A registry domain is
+    resolved outside TVL (formal semantics Definition 3.6), so an atom over it has no truth value
+    to give either backend: the module is reported undecided.
     """
     for expr in expressions:
         for clause in expr.expanded_clauses:
             for cond in clause:
-                problem = _atom_problem(cond, domains)
-                if problem is not None:
-                    code, why = problem
-                    return code, (
-                        "Structural satisfiability could not be decided: atom "
-                        f"'{cond.ident} {cond.operator} {cond.rhs_ident if cond.rhs_ident is not None else cond.value!r}' "
-                        f"in '{expr.text}' {why}."
-                    )
+                for name in (cond.ident, cond.rhs_ident):
+                    domain = domains.get(name) if name is not None else None
+                    if domain is not None and domain.kind == "enum" and (domain.unresolved or not domain.values):
+                        return (
+                            UNRESOLVED_DOMAIN_CODE,
+                            f"Structural satisfiability could not be decided: '{name}' has a registry domain that is not resolved.",
+                        )
     return None
 
 
-def _atom_problem(cond: Condition, domains: Dict[str, Domain]) -> Optional[Tuple[str, str]]:
-    domain = domains.get(cond.ident)
-    if domain is None:
-        return ILL_TYPED_CODE, f"references '{cond.ident}', which is not a declared TVAR"
-    cls = _element_class(domain)
-    if cls == "unresolved":
-        return UNRESOLVED_DOMAIN_CODE, f"references '{cond.ident}', whose registry domain is not resolved"
-    op = cond.operator
-    if op not in _REIFIED_COMPARISONS:
-        return ILL_TYPED_CODE, f"uses unsupported operator '{op}'"
-    if cond.rhs_ident is not None:
-        rhs = domains.get(cond.rhs_ident)
-        if rhs is None:
-            return ILL_TYPED_CODE, f"references '{cond.rhs_ident}', which is not a declared TVAR"
-        rhs_cls = _element_class(rhs)
-        if rhs_cls == "unresolved":
-            return UNRESOLVED_DOMAIN_CODE, f"references '{cond.rhs_ident}', whose registry domain is not resolved"
-        if op in _ORDERING_OPS:
-            return ILL_TYPED_CODE, "orders two TVARs, which T-TVarEq does not type"
-        if cls != rhs_cls and not (domain.kind == "enum" and rhs.kind == "enum"):
-            return ILL_TYPED_CODE, "compares TVARs of different element types (T-TVarEq)"
-        left_num, right_num = _numeric_type(domain), _numeric_type(rhs)
-        if left_num is not None and right_num is not None and left_num != right_num:
-            # elem(int) != elem(float): the typing rules have no numeric widening, and the
-            # linter (lints._are_types_compatible) rejects the same equality.
-            return ILL_TYPED_CODE, "compares an int TVAR with a float TVAR (T-TVarEq has no numeric widening)"
-        return None
-    value = cond.value
-    if op in _ORDERING_OPS:
-        if cls != "num" or not _is_plain_number(value):
-            return ILL_TYPED_CODE, "orders a non-numeric operand (T-Cmp requires int or float)"
-        if (
-            _numeric_type(domain) == "int"
-            and not cond.from_interval
-            and cond.exact is not None
-            and cond.exact.denominator != 1
-        ):
-            return ILL_TYPED_CODE, "compares an int TVAR with a fractional literal (T-Eq/T-Cmp need an int literal)"
-        return None
-    if cls == "num" and not _is_plain_number(value):
-        return ILL_TYPED_CODE, "compares a numeric TVAR with a non-numeric literal (T-Eq/T-Neq)"
-    if (
-        cls == "num"
-        and _numeric_type(domain) == "int"
-        and not cond.from_interval
-        and cond.exact is not None
-        and cond.exact.denominator != 1
-    ):
-        # T-Eq/T-Cmp need n : elem(int) = int; a fractional literal has type float.
-        return ILL_TYPED_CODE, "compares an int TVAR with a fractional literal (T-Eq/T-Cmp need an int literal)"
-    if cls == "bool" and not isinstance(value, bool):
-        return ILL_TYPED_CODE, "compares a bool TVAR with a non-bool literal (T-Eq/T-Neq)"
-    return None
-
-
-def _atom_key(value: Any) -> Any:
-    """Hashable identity used for equality by BOTH the encoder and the evaluator.
-
-    Numbers compare as exact rationals (never binary64), bools only equal bools, tuples
-    compare component-wise by the same rule.
-    """
-    if isinstance(value, bool):
-        return ("b", value)
-    if _is_plain_number(value):
-        return ("n", _num(value))
-    if isinstance(value, (tuple, list)):
-        return ("t", tuple(_atom_key(v) for v in value))
-    if isinstance(value, str):
-        return ("s", value)
-    try:
-        hash(value)
-    except TypeError:
-        return ("r", repr(value))
-    return ("o", value)
+_atom_key = value_key  # the one equality of values (bool is not a number; tuples component-wise)
 
 
 # Helper functions -----------------------------------------------------------
 
 
 def _convert_literal_value(token_type: Optional[str], raw: Any) -> Any:
-    # Non-strings (numbers, booleans, tuples, anything else) pass through unchanged.
-    if not isinstance(raw, str):
-        return raw
+    """The value of a literal token, by the kind the parser gave it; nothing is guessed from text."""
     if token_type == "BOOLEAN":
-        return raw.lower() == "true"
+        return raw == "true"
     if token_type == "NUMBER":
-        return _convert_number_token(raw)
+        return number_value(raw)
     if token_type == "TUPLE_VAL":
-        return _parse_tuple_literal(raw)
-    if token_type == "STRING":
-        return raw
-    return _convert_untyped_literal(raw)
+        return tuple(_convert_literal_value(kind, value) for kind, value in raw)
+    return raw  # STRING
 
 
-def _exact_float(raw: str) -> float:
-    return float(raw)
-
-
-def _literal_exact(raw: Any, value: Any) -> Optional[Fraction]:
-    """Exact rational of a numeric literal, read from its SOURCE TEXT (never from binary64)."""
-    if not _is_plain_number(value):
-        return None
-    if isinstance(raw, str):
-        try:
-            return bounded_fraction(raw.strip())
-        except ExactLiteralLimitError as exc:
-            raise StructuralParseError(f"numeric literal out of bounds: {exc}") from exc
-        except (ValueError, ZeroDivisionError):
-            pass
-    key = _num(value)
-    return key if isinstance(key, Fraction) else None
+def number_value(raw: str) -> Any:
+    """The exact value of a number literal, read from its text: an ``int`` when it is integral, else an
+    :class:`ExactNumber`. Never a binary64 float (a float is made only where a solver or an output needs one)."""
+    try:
+        exact = bounded_fraction(raw.strip())
+    except ExactLiteralLimitError as exc:
+        raise StructuralParseError(f"numeric literal out of bounds: {exc}") from exc
+    except (ValueError, ZeroDivisionError) as exc:
+        # Exact or refused, never approximated.
+        raise StructuralParseError(f"numeric literal {raw[:40]!r} cannot be read exactly") from exc
+    return int(exact) if exact.denominator == 1 else ExactNumber(exact)
 
 
 def _value_condition(
-    ident: str, operator: str, token_type: Optional[str], raw: Any, from_interval: bool = False
+    ident: str, operator: str, token_type: Optional[str], raw: Any
 ) -> "Condition":
     value = _convert_literal_value(token_type, raw)
-    return Condition(ident, operator, value, exact=_literal_exact(raw, value), from_interval=from_interval)
-
-
-def _convert_number_token(raw: str) -> Any:
-    if "." in raw or "e" in raw.lower():
-        return _exact_float(raw)
-    try:
-        return int(raw)
-    except ValueError:
-        return _exact_float(raw)
-
-
-def _convert_untyped_literal(raw: str) -> Any:
-    if raw.lower() in {"true", "false"}:
-        return raw.lower() == "true"
-    try:
-        if "." in raw or "e" in raw.lower():
-            return _exact_float(raw)
-        return int(raw)
-    except ValueError:
-        return raw
-
-
-def _parse_tuple_literal(raw: str) -> tuple:
-    """Convert a tuple literal string like '(1, 3)' into a Python tuple.
-
-    Handles int, float, boolean (true/false), quoted strings, and nested
-    tuple components.  Commas inside nested parentheses are respected.
-    """
-    inner = raw.strip()
-    if inner.startswith("(") and inner.endswith(")"):
-        inner = inner[1:-1]
-    parts = _split_tuple_parts(inner)
-    converted = []
-    for p in parts:
-        converted.append(_parse_tuple_element(p))
-    return tuple(converted)
-
-
-def _split_tuple_parts(text: str) -> list[str]:
-    """Split a comma-separated string respecting nested parens, quotes, and escapes."""
-    parts: list[str] = []
-    depth = 0
-    in_quote: str | None = None
-    current: list[str] = []
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if in_quote is not None:
-            i, in_quote = _consume_quoted_char(text, i, in_quote, current)
-            continue
-        if ch == "," and depth == 0:
-            _append_part(parts, current)
-            current = []
-        else:
-            in_quote, depth = _track_unquoted_char(ch, depth)
-            current.append(ch)
-        i += 1
-    _append_part(parts, current)
-    return parts
-
-
-def _consume_quoted_char(text: str, i: int, in_quote: str, current: list[str]) -> tuple[int, str | None]:
-    """Append the quoted character at ``i``; return the next index and quote state."""
-    ch = text[i]
-    current.append(ch)
-    if ch == "\\" and i + 1 < len(text):
-        # Escaped char inside quotes — consume next char verbatim
-        current.append(text[i + 1])
-        return i + 2, in_quote
-    if ch == in_quote:
-        return i + 1, None
-    return i + 1, in_quote
-
-
-def _track_unquoted_char(ch: str, depth: int) -> tuple[str | None, int]:
-    """Quote state and paren depth after an unquoted, non-separator character."""
-    if ch in ("'", '"'):
-        return ch, depth
-    if ch == "(":
-        return None, depth + 1
-    if ch == ")":
-        return None, depth - 1
-    return None, depth
-
-
-def _append_part(parts: list[str], current: list[str]) -> None:
-    part = "".join(current).strip()
-    if part:
-        parts.append(part)
-
-
-def _parse_tuple_element(p: str) -> Any:
-    """Parse a single tuple element: nested tuple, bool, number, or string."""
-    stripped = p.strip()
-    # Nested tuple
-    if stripped.startswith("(") and stripped.endswith(")"):
-        return _parse_tuple_literal(stripped)
-    # Boolean
-    if stripped.lower() == "true":
-        return True
-    if stripped.lower() == "false":
-        return False
-    # Number
-    number = _parse_tuple_number(stripped)
-    if number is not _NOT_A_NUMBER:
-        return number
-    # Quoted string
-    if len(stripped) >= 2 and stripped[0] in ("'", '"') and stripped[-1] == stripped[0]:
-        return _unescape_string(stripped[1:-1])
-    # Bare string
-    return stripped
-
-
-_NOT_A_NUMBER = object()
-
-
-def _parse_tuple_number(stripped: str) -> Any:
-    """``int``/``float``/:class:`ExactNumber` for a numeric element, else ``_NOT_A_NUMBER``.
-
-    A float component keeps its exact source value, as scalar literals do: the rational is
-    read from the literal TEXT by :func:`bounded_fraction` (never from binary64). When the
-    float denotes it exactly the float is returned; otherwise an :class:`ExactNumber` (a
-    ``Fraction``, not a ``float``), so :func:`_atom_key` compares ``0.100000000000000001``
-    exactly against a domain member with the same lexeme instead of against binary64 ``0.1``.
-    """
-    try:
-        if "." in stripped or "e" in stripped.lower():
-            number = float(stripped)
-        else:
-            return int(stripped)
-    except ValueError:
-        return _NOT_A_NUMBER
-    if not math.isfinite(number):
-        return number
-    try:
-        exact = bounded_fraction(stripped)
-    except ExactLiteralLimitError as exc:
-        raise StructuralParseError(f"numeric literal out of bounds: {exc}") from exc
-    except (ValueError, ZeroDivisionError):
-        return number
-    if Fraction(repr(number)) == exact:
-        return number
-    # Not a float at all: an exact rational (a Fraction), so it can never hash or compare as
-    # its binary64 neighbour, in sets (fallback candidates) or anywhere else.
-    return ExactNumber(exact)
-
-
-def _unescape_string(s: str) -> str:
-    """Unescape ``\\X`` sequences produced by tuple re-quoting."""
-    result: list[str] = []
-    i = 0
-    while i < len(s):
-        if s[i] == "\\" and i + 1 < len(s):
-            result.append(s[i + 1])
-            i += 2
-        else:
-            result.append(s[i])
-            i += 1
-    return "".join(result)
+    return Condition(ident, operator, value, exact=_num(value) if token_type == "NUMBER" else None)
 
 
 def _literal_fanout(literal: Literal) -> int:
@@ -980,7 +714,7 @@ def _clause_expansion_size(clause: List[Literal]) -> int:
     return size
 
 
-def _expand_dnf(dnf: DNF, tvar_names: set[str]) -> List[List[Condition]]:
+def _expand_dnf(dnf: DNF, domains: Mapping[str, Domain]) -> List[List[Condition]]:
     """Expand membership / interval literals into conditions, within ``MAX_DNF_CLAUSES``.
 
     The parser bounds the DNF it builds, but ``x in {a, b}`` and ``not (lo <= x <= hi)`` each
@@ -996,27 +730,43 @@ def _expand_dnf(dnf: DNF, tvar_names: set[str]) -> List[List[Condition]]:
     for clause in dnf.clauses:
         clause_variants: List[List[Condition]] = [[]]
         for literal in clause:
-            clause_variants = _integrate_literal(clause_variants, literal, tvar_names)
+            clause_variants = _integrate_literal(clause_variants, literal, domains)
             if not clause_variants:
                 break
         expanded.extend(clause_variants)
     return expanded
 
 
-def _integrate_literal(clauses: List[List[Condition]], literal: Literal, tvar_names: set[str]) -> List[List[Condition]]:
+def _integrate_literal(
+    clauses: List[List[Condition]], literal: Literal, domains: Mapping[str, Domain]
+) -> List[List[Condition]]:
     if not clauses:
         return clauses
     if literal.kind == "membership":
-        return _integrate_membership(clauses, literal)
+        return _integrate_membership(clauses, literal, domains)
     if literal.kind == "interval":
         return _integrate_interval(clauses, literal)
     if literal.kind == "comparison":
-        return _integrate_comparison(clauses, literal, tvar_names)
+        return _integrate_comparison(clauses, literal, domains)
     # Fallback: keep literal as unsupported, drop clause to avoid false SAT
     return []
 
 
-def _integrate_membership(clauses: List[List[Condition]], literal: Literal) -> List[List[Condition]]:
+def _member_condition(
+    ident: str, operator: str, token_type: Optional[str], raw: Any, domains: Mapping[str, Domain]
+) -> "Condition":
+    """One ``ident <op> value``; a bare word names a TVAR if one is declared, else it is a string.
+
+    Whether a word is ambiguous or unknown was decided by :mod:`tvl.constraint_typing`.
+    """
+    if token_type == "IDENT" and raw in domains:
+        return Condition(ident, operator, None, rhs_ident=raw)
+    return _value_condition(ident, operator, "STRING" if token_type == "IDENT" else token_type, raw)
+
+
+def _integrate_membership(
+    clauses: List[List[Condition]], literal: Literal, domains: Mapping[str, Domain]
+) -> List[List[Condition]]:
     values = list(zip(literal.value_types, literal.values))
     if not values:
         if literal.negated:
@@ -1027,14 +777,14 @@ def _integrate_membership(clauses: List[List[Condition]], literal: Literal) -> L
         for clause in clauses:
             extended = list(clause)
             for token_type, raw in values:
-                extended.append(_value_condition(literal.ident, "!=", token_type, raw))
+                extended.append(_member_condition(literal.ident, "!=", token_type, raw, domains))
             new_clauses.append(extended)
         return new_clauses
     new_clauses = []
     for clause in clauses:
         for token_type, raw in values:
             new_clause = list(clause)
-            new_clause.append(_value_condition(literal.ident, "==", token_type, raw))
+            new_clause.append(_member_condition(literal.ident, "==", token_type, raw, domains))
             new_clauses.append(new_clause)
     return new_clauses
 
@@ -1048,28 +798,32 @@ def _integrate_interval(clauses: List[List[Condition]], literal: Literal) -> Lis
         below = "<" if op1 == "<=" else "<="
         above = ">" if op2 == "<=" else ">="
         for clause in clauses:
-            new_clauses.append(list(clause) + [_value_condition(literal.ident, below, "NUMBER", left, True)])
-            new_clauses.append(list(clause) + [_value_condition(literal.ident, above, "NUMBER", right, True)])
+            new_clauses.append(list(clause) + [_value_condition(literal.ident, below, "NUMBER", left)])
+            new_clauses.append(list(clause) + [_value_condition(literal.ident, above, "NUMBER", right)])
         return new_clauses
     map_op_left = {"<=": ">=", "<": ">"}
     map_op_right = {"<=": "<=", "<": "<"}
     for clause in clauses:
         new_clause = list(clause)
-        new_clause.append(_value_condition(literal.ident, map_op_left.get(op1, ">="), "NUMBER", left, True))
-        new_clause.append(_value_condition(literal.ident, map_op_right.get(op2, "<="), "NUMBER", right, True))
+        new_clause.append(_value_condition(literal.ident, map_op_left.get(op1, ">="), "NUMBER", left))
+        new_clause.append(_value_condition(literal.ident, map_op_right.get(op2, "<="), "NUMBER", right))
         new_clauses.append(new_clause)
     return new_clauses
 
 
 def _integrate_comparison(
-    clauses: List[List[Condition]], literal: Literal, tvar_names: set[str]
+    clauses: List[List[Condition]], literal: Literal, domains: Mapping[str, Domain]
 ) -> List[List[Condition]]:
     value_type = literal.value_types[0] if literal.value_types else None
     operator = _normalize_operator(literal.operator, literal.negated)
     raw = literal.values[0]
-    if value_type == "IDENT" and raw in tvar_names and operator in {"==", "!="}:
-        return [clause + [Condition(literal.ident, operator, None, rhs_ident=raw)] for clause in clauses]
-    return [clause + [_value_condition(literal.ident, operator, value_type, raw)] for clause in clauses]
+    if value_type == "IDENT" and operator in {"==", "!="}:
+        condition = _member_condition(literal.ident, operator, value_type, raw, domains)
+    else:
+        # An ordering needs a number: a word there is no value of the variable, so it stays a
+        # string and the typing check reports the ordering of a non-numeric operand.
+        condition = _value_condition(literal.ident, operator, "STRING" if value_type == "IDENT" else value_type, raw)
+    return [clause + [condition] for clause in clauses]
 
 
 def _normalize_operator(operator: str, negated: bool) -> str:
@@ -1522,7 +1276,7 @@ def _seed_values(domain: Domain) -> set:
     """Initial candidates implied by the domain declaration alone."""
     base: set = set()
     if domain.kind == "bool":
-        base.update({True, False})
+        base.update(domain.bool_values)
     elif domain.kind == "enum":
         base.update(domain.values or [])
     elif domain.kind in _NUMERIC_KINDS:
@@ -1544,16 +1298,13 @@ def _collect_condition_values(values: Dict[str, set], expressions: List[Expressi
                     continue
                 vals = values.setdefault(cond.ident, set())
                 vals.add(cond.value)
-                if isinstance(cond.value, (int, float)):
-                    vals.add(cond.value + 1)
-                    vals.add(cond.value - 1)
                 if cond.exact is not None:
-                    vals.add(cond.exact)
+                    vals.update((cond.exact, cond.exact + 1, cond.exact - 1))
 
 
 def _candidate_list(domain: Domain, val_set: set) -> List[Any]:
     if domain.kind == "bool":
-        return [True, False]
+        return list(reversed(domain.bool_values))
     if domain.kind == "enum":
         return list(domain.values or [])
     if domain.kind == "int" and not domain.gridded:

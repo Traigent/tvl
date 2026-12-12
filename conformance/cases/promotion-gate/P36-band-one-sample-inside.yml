@@ -1,0 +1,39 @@
+case_format: tvl-gate-case/1
+id: P36
+description: 'a banded objective, one candidate sample inside the band: a band cannot pass'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    objectives:
+    - name: accuracy
+      band:
+        target:
+        - 95
+        - 105
+        test: TOST
+        alpha: 0.05
+    promotion_policy:
+      min_effect:
+        accuracy: null
+  incumbent.bundle.yml:
+    objective_values:
+      accuracy:
+        samples:
+        - 100
+        - 101
+        - 99
+        mean: null
+        std: null
+        n: null
+  candidate.bundle.yml:
+    objective_values:
+      accuracy:
+        samples:
+        - 100
+        mean: null
+        std: null
+        n: null
+expected:
+  exit_code: 2
+  decision: NoDecision

@@ -13,6 +13,37 @@ from typing import Any, Dict, Optional
 import yaml
 
 
+def run_main(fn: Any, argv: list[str]) -> tuple[int, str, str]:
+    """Run a CLI ``main`` in-process with ``argv``; return ``(exit code, stdout, stderr)``, both stripped."""
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    old_argv = sys.argv
+    exit_code = 0
+    try:
+        sys.argv = argv
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
+            fn()
+    except SystemExit as exc:
+        exit_code = int(exc.code) if isinstance(exc.code, int) else 2
+    finally:
+        sys.argv = old_argv
+    return exit_code, out_buf.getvalue().strip(), err_buf.getvalue().strip()
+
+
+def parse_output(stdout_text: str) -> Dict[str, Any]:
+    """The JSON object a CLI printed (its first line when it printed several documents), else ``raw_stdout``."""
+    parsed: Dict[str, Any] = {}
+    if stdout_text:
+        try:
+            parsed = json.loads(stdout_text)
+        except Exception:  # noqa: BLE001
+            try:
+                parsed = json.loads(stdout_text.splitlines()[0])
+            except Exception:  # noqa: BLE001
+                parsed = {"raw_stdout": stdout_text}
+    return parsed
+
+
 def invoke_entrypoint(
     *,
     entrypoint: str,
@@ -89,10 +120,7 @@ def invoke_entrypoint(
     elif entrypoint == "tvl-ci-gate":
         from tvl_tools.tvl_ci_gate.cli import main as fn
 
-        if "--policy" in extra_args:
-            argv = [entrypoint, str(inc_path), str(cand_path), "--policy", str(doc_path), "--json"]
-        else:
-            argv = [entrypoint, str(doc_path), str(inc_path), str(cand_path), "--json"]
+        argv = [entrypoint, str(doc_path), str(inc_path), str(cand_path), "--config", str(cfg_path), "--json"]
     elif entrypoint == "tvl-microsim-bridge":
         from tvl_tools.microsim_bridge.cli import main as bridge_main
 
@@ -103,31 +131,8 @@ def invoke_entrypoint(
     else:
         raise ValueError(f"Unknown entrypoint: {entrypoint}")
 
-    out_buf = io.StringIO()
-    err_buf = io.StringIO()
-    old_argv = sys.argv
-    exit_code = 0
-    try:
-        sys.argv = argv
-        with redirect_stdout(out_buf), redirect_stderr(err_buf):
-            fn()
-    except SystemExit as exc:
-        exit_code = int(exc.code) if isinstance(exc.code, int) else 2
-    finally:
-        sys.argv = old_argv
-
-    stdout_text = out_buf.getvalue().strip()
-    stderr_text = err_buf.getvalue().strip()
-    parsed: Dict[str, Any] = {}
-    lines = stdout_text.splitlines()
-    if stdout_text:
-        try:
-            parsed = json.loads(stdout_text)
-        except Exception:  # noqa: BLE001
-            try:
-                parsed = json.loads(lines[0])
-            except Exception:  # noqa: BLE001
-                parsed = {"raw_stdout": stdout_text}
+    exit_code, stdout_text, stderr_text = run_main(fn, argv)
+    parsed = parse_output(stdout_text)
     if stderr_text.startswith("unsupported_construct:"):
         construct = stderr_text.split(":", 1)[1].strip()
         parsed.setdefault("code", "unsupported_construct")

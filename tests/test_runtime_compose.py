@@ -68,7 +68,7 @@ def test_overlay_cannot_retarget_monitor_to_looser_requirement() -> None:
     overlay["monitors"][0]["requirement"] = "looser"
     _valid(base)
     _valid(overlay)
-    counts = {"n": 100, "k": 20}
+    counts = {"n": 100, "k": 20, "u": 0, "pl": 0}
     assert evaluate_promotion_monitor(base["requirements"][0], base["monitors"][0], counts)["verdict"] == "BREACHED"
     assert evaluate_promotion_monitor(looser, overlay["monitors"][0], counts)["verdict"] == "MET"
     with pytest.raises(RuntimeClosedError, match="runtime_incompatible_replacement"):
@@ -82,7 +82,7 @@ def test_overlay_cannot_remove_promotion_minimum_to_turn_unknown_into_met() -> N
     del overlay["monitors"][0]["decision"]["min_samples"]
     _valid(base)
     _valid(overlay)
-    counts = {"n": 60, "k": 0}
+    counts = {"n": 60, "k": 0, "u": 0, "pl": 0}
     req = base["requirements"][0]
     assert evaluate_promotion_monitor(req, base["monitors"][0], counts)["verdict"] == "UNKNOWN"
     assert evaluate_promotion_monitor(req, overlay["monitors"][0], counts)["verdict"] == "MET"
@@ -253,7 +253,7 @@ def test_repeated_packs_keep_all_digest_bound_floor_origins() -> None:
 def test_repeated_packs_do_not_promote_carried_floors_to_agent_scope() -> None:
     first, second = _pack("first"), _pack("second")
     first["monitors"][0]["decision"]["min_samples"] = 200
-    second["monitors"][0]["decision"]["min_samples"] = 100
+    second["monitors"][0]["decision"]["min_samples"] = 200
     composed, provenance = compose_runtime_documents(first, _module())
     composed, provenance = compose_runtime_documents(second, composed, floor_provenance=provenance)
     floor = next(mon for mon in composed["monitors"] if mon["name"] == "first_check")
@@ -323,30 +323,37 @@ def test_pack_aliases_preserve_obligation_and_response_references(operation: str
     fixture = Path(__file__).resolve().parents[1] / "conformance/cases/runtime/composition/compose-pack-output-validates-as-authored.yml"
     case = yaml.safe_load(fixture.read_text())
     composed, provenance = compose_runtime_documents(case["base"], case["overlay"], operation=operation)
-    assert composed["requirements"][1]["of"] == "agent_monitor"
+    assert [r["of"] for r in composed["requirements"] if "of" in r] == ["agent_monitor"]
     assert composed["responses"][0]["rules"][0]["trigger"]["monitor"] == "agent_monitor"
     assert [p["match"] for p in provenance] == ["merged", "merged"]
     _valid(composed, provenance=provenance)
 
 
 @pytest.mark.parametrize("operation", ["overlay", "meet"])
-def test_pack_normalises_zero_tolerance_minimum_before_comparison(operation: str) -> None:
+def test_pack_floor_minimum_is_inherited_when_the_module_omits_it(operation: str) -> None:
+    # The module's role default (1) is not a declaration: omitting min_samples inherits the floor's value (RFC 0015 §2.5).
     pack = _pack("floor")
     pack["monitors"][0]["decision"]["min_samples"] = 100
     module = _module(kind="zero_tolerance", phase="runtime")
-    if operation == "overlay":
-        with pytest.raises(RuntimeClosedError, match="requirement_weaker_than_floor"):
-            compose_runtime_documents(pack, module)
-    else:
-        composed, _ = compose_runtime_documents(pack, module, operation="meet")
-        assert composed["monitors"][0]["decision"]["min_samples"] == 100
+    composed, _ = compose_runtime_documents(pack, module, operation=operation)
+    assert composed["monitors"][0]["decision"]["min_samples"] == 100
+
+
+@pytest.mark.parametrize("module_value", [1, 99, 101])
+def test_pack_floor_minimum_declared_differently_is_refused(module_value: int) -> None:
+    pack = _pack("floor")
+    pack["monitors"][0]["decision"]["min_samples"] = 100
+    module = _module(kind="zero_tolerance", phase="runtime")
+    module["monitors"][0]["decision"]["min_samples"] = module_value
+    with pytest.raises(RuntimeClosedError, match="floor_min_samples_mismatch"):
+        compose_runtime_documents(pack, module)
 
 
 def test_pack_meet_preserves_pack_shape_and_both_origins() -> None:
     first, second = _pack("first"), _pack("second")
     first["monitors"][0]["decision"]["min_samples"] = 100
     composed, provenance = compose_runtime_documents(first, second, operation="meet")
-    assert composed["pack"] == second["pack"]
+    assert composed["pack"] == first["pack"]
     assert "tvl" not in composed
     assert composed["monitors"][0]["decision"]["min_samples"] == 100
     assert {p["pack_digest"] for p in provenance} == {canonical_json_digest(first), canonical_json_digest(second)}

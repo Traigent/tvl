@@ -1,0 +1,16 @@
+case_format: tvl-gate-case/1
+id: P57
+description: the candidate bundle declares no module_id
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.bundle.yml:
+    module_id: null
+expected:
+  exit_code: 2
+  code: evidence_mismatch
+  absent:
+  - decision
+  issues:
+  - code: evidence_mismatch
+    path: candidate.module_id

@@ -354,7 +354,7 @@ def test_p8_new_declaration_shapes_are_closed():
     assert params.get("additionalProperties") is not False
     # the single normative Ident pattern now covers TVAR names too (the
     # legacy hole the EBNF sync exposed): all four name sites share it.
-    ident = "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+    ident = "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$"  # RFC 0015 2.3: no trailing newline
     tvar_name = defs["TVarDecl"]["properties"]["name"]
     assert tvar_name.get("pattern") == ident, tvar_name
     assert defs["CVarDecl"]["properties"]["name"].get("pattern") == ident

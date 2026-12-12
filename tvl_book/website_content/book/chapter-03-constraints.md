@@ -1,7 +1,7 @@
 # Chapter 3 · Constraints and Safety Nets
 
-TVL uses a **typed Disjunctive Normal Form (DNF)** constraint language. Tools can hand these formulas to a
-SAT/SMT solver (a program that decides whether a set of logical formulas can all be true at once) to check that
+TVL uses a **typed Disjunctive Normal Form (DNF)** constraint language. `tvl-check-structural` hands these formulas to a
+constraint solver (OR-Tools CP-SAT, a program that decides whether a set of logical formulas can all be true at once) to check that
 the constraints are satisfiable, that is, that at least one configuration meets them. This chapter shows how to
 write structural and derived constraints, and how to test them before an optimizer (such as TVO, the TVL
 Optimizer in the Traigent platform) spends trials on configurations the constraints rule out.
@@ -19,7 +19,7 @@ TVL separates constraints into two categories:
 # Fragment: constraints section only (embed in full TVL module)
 constraints:
   structural:
-    # Checked statically - compiles to SAT/SMT
+    # Checked statically by tvl-check-structural (solver) and tvl-config-validate (one configuration)
     - expr: "temperature <= 0.8"
     - when: model = "gpt-4o"
       then: max_tokens >= 1000
@@ -38,14 +38,15 @@ syntax, from the [grammar](../../../spec/grammar/tvl.ebnf), differs from general
 
 | Canonical TVL | Meaning | Avoid |
 |----------------|---------|----------|
-| `model = "gpt-4o"` | Equality | `model == "gpt-4o"` (accepted by the reference parser, but not canonical) |
+| `model = "gpt-4o"` | Equality | `model == "gpt-4o"` (refused: `'==' is not an operator; use '=' for equality`) |
 | `temperature <= 0.5` | Comparison, using the declared TVAR name | `params.temperature <= 0.5` (unless a TVAR is declared with that dotted name) |
 | `A and B` | Conjunction | `A && B` |
 | `A or B` | Disjunction | `A \|\| B` |
 | `not A` | Negation | `!A` |
-| `x in {"a", "b"}` | Set membership | `x in ["a", "b"]` (accepted by the reference parser, but not canonical) |
+| `x in {"a", "b"}` | Set membership | `x in ["a", "b"]` (refused: a set is written with braces) |
+| `flag = true` | Boolean literal | `flag = True` (refused: write `true` and `false` in lower case) |
 
-The reference parser rejects `&&`, `||`, and `!`.
+The parser rejects `&&`, `||`, `!`, `==` and `True`/`False`. Write strings in quotes. A word without quotes is read as a declared variable if one has that name, and otherwise as a string value; it is an error when it names a variable and is also a value of the variable on the left (`ambiguous_bare_word`), and when it is neither (`unknown_bare_word`). Quote any value that has a character other than a letter, digit or `_`, as in `"gpt-4o"`.
 
 ### Expression Form vs Implication Form
 
@@ -53,7 +54,7 @@ The reference parser rejects `&&`, `||`, and `!`.
 # Fragment: structural constraints only
 constraints:
   structural:
-    # Expression form - always enforced
+    # Expression form - must hold in every allowed configuration
     - expr: "temperature <= 1.0"
 
     # Implication form - when/then (sugar for: not(when) or then)
@@ -166,9 +167,9 @@ def test_specific_config_valid():
     assert report["ok"], f"Violations: {report['domains'] + report['constraints']}"
 ```
 
-`validate_configuration` expects a value for every TVAR. Its constraint evaluator is narrower than
-`tvl-check-structural`: in TVL 1.5 it reports `not`, interval forms such as `0.0 <= temperature <= 1.0`, and
-`in {...}` membership as unsupported, and fails closed. Use `check_structural` for those forms.
+`validate_configuration` expects a value for every TVAR. It reads constraints with the same parser as
+`tvl-check-structural`, so `not`, interval forms such as `0.0 <= temperature <= 1.0` and `in {...}` membership
+are evaluated; a constraint it cannot read is reported as an error, never skipped.
 
 Run the tests:
 

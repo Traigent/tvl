@@ -1,0 +1,15 @@
+case_format: tvl-gate-case/1
+id: P08
+description: the configuration names another module
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.config.yml:
+    module_id: other.module
+expected:
+  exit_code: 2
+  code: invalid_configuration
+  absent:
+  - decision
+  issues:
+  - code: module_mismatch

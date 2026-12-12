@@ -1,0 +1,18 @@
+case_format: tvl-gate-case/1
+id: P38
+description: 'a calibrated variable: the gate cannot validate certificates'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    cvars:
+    - name: theta
+      type: float
+      calibration:
+        source: pool_a
+expected:
+  exit_code: 2
+  absent:
+  - decision
+  readiness_issues:
+  - code: calibration_evidence_unsupported

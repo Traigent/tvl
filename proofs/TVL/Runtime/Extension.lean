@@ -85,4 +85,19 @@ theorem promotion_refinement {Env Evidence Input Output Control}
       ∀ f ∈ m.promotionMonitors, f y = .met := by
   simp [extendedDecision, TVL.Gate.join_promote_iff]
 
+/-- §12.7 / Theorem 12.3, rejection clause: a legacy `reject`, or a breached promotion
+    monitor, makes the extended decision `reject`, unless the legacy decision is `error`,
+    which is preserved and takes precedence (`joinMonitors` tests `error` first). -/
+theorem reject_dominates {Env Evidence Input Output Control}
+    (m : ExtendedModule Env Evidence Input Output Control) (y : Evidence)
+    (hne : legacyDecision (erase m) y ≠ .error)
+    (hr : legacyDecision (erase m) y = .reject ∨
+      ∃ f ∈ m.promotionMonitors, f y = .breached) :
+    extendedDecision m y = .reject := by
+  unfold extendedDecision TVL.Gate.joinMonitors
+  rw [if_neg hne, if_pos]
+  rcases hr with h | ⟨f, hf, hb⟩
+  · exact Or.inl h
+  · exact Or.inr (List.mem_map.mpr ⟨f, hf, hb⟩)
+
 end TVL.Runtime

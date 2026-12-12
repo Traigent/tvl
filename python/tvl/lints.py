@@ -4,13 +4,27 @@ import hashlib
 import math
 import re
 from dataclasses import dataclass, field as dataclass_field
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from math import lcm
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from .model import ExactLiteralLimitError, exact_number_or_none
+from .model import (
+    MAX_LITERAL_DIGITS,
+    ExactLiteralLimitError,
+    bounded_fraction,
+    enum_member_matches as _enum_member_matches,
+    exact_number_or_none,
+    extract_domains,
+    numeric_domain_member_ok,
+)
+from .versions import declared_version_issues
 from .realizations import analyze_realizations, uses_realization_surface
-from .structural_parser import Literal, StructuralParseError, clause_to_string, parse_expression
+from .constraint_typing import VarType, declared_type, variable_types
+from .constraint_analysis import analyse_structural, structural_section
+from .operational import derived_expression_supported, derived_tokens, duplicate_context_paths
+from .structural_parser import Literal, clause_to_string
+from .structural_sat import _convert_literal_value as _token_value
 
 Issue = Dict[str, Any]
 
@@ -22,8 +36,8 @@ class TypeInfo:
     raw_type: str
     path: List[Any]
     domain_values: Optional[Set[Any]] = None
-    minimum: Optional[float] = None
-    maximum: Optional[float] = None
+    minimum: Optional[Fraction] = None
+    maximum: Optional[Fraction] = None
 
 
 @dataclass
@@ -33,6 +47,11 @@ class TypeContext:
     issues: List[Issue]
     clause_ids: Dict[Tuple[Any, ...], str]
     cvar_names: Set[str] = None  # type: ignore[assignment]
+    # The type of every declared TVAR for the one type check (tvl.constraint_typing).
+    variables: Dict[str, VarType] = dataclass_field(default_factory=dict)
+    # The domain of every declared TVAR for the value check; empty when a domain is malformed
+    # (that is reported with the declaration).
+    domains: Dict[str, Any] = dataclass_field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.cvar_names is None:
@@ -42,7 +61,7 @@ class TypeContext:
 # TVL 1.1 normative identifier (RFC 0001 §3.7(2)): ASCII dotted segments, no
 # empty segments, no leading/trailing dots, no hyphens. Enforced on the NEW
 # surfaces (cvars/policies/scope) as errors; legacy tvar names are untouched.
-_NORMATIVE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_NORMATIVE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
 _CTX_EXT_KEYS = {
     "stage_versions",
     "model_versions",
@@ -51,14 +70,8 @@ _CTX_EXT_KEYS = {
     # TVL 1.2 (RFC 0002 §3.2 item 11): use-site SignalUse.inputs freshness.
     "signal_inputs",
 }
-_CVAR_TYPE_RE = re.compile(r"^(bool|int|float|enum\[(str|int|float)\])$")
-# Normative integer literal grammar (spec/grammar/tvl.ebnf:258): -?[0-9]+.
-# int() is deliberately NOT used to validate here — it also accepts
-# underscore-grouped ('1_000') and surrounding-whitespace (' 5 ') forms that
-# strict grammar-conformant consumers (e.g. tvl-check-structural) reject.
-_INT_LITERAL_RE = re.compile(r"^-?[0-9]+$")
-_ENUM_ELEMENT_TYPE_RE = re.compile(r"^enum\[\s*(str|int|float)\s*\]$")
-_IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
+_CVAR_TYPE_RE = re.compile(r"^(bool|int|float|enum\[(str|int|float)\])\Z")
+_ENUM_ELEMENT_TYPE_RE = re.compile(r"^enum\[\s*(str|int|float)\s*\]\Z")
 _NON_LINEAR_TOKENS_DERIVED = {"/", "^"}
 
 
@@ -82,6 +95,10 @@ def lint_module(
     """
     from .diagnostics import runtime_syntax_issues
 
+    # An unknown declared version is the first finding of every document, before anything that reads its constructs.
+    unknown_version = declared_version_issues(doc)
+    if unknown_version:
+        return unknown_version
     syntax = runtime_syntax_issues(doc) if _uses_13_constructs(doc) else []
     if syntax:
         return syntax
@@ -120,6 +137,9 @@ def lint_pack(
     """Lint a TVL 1.3 pack document (RFC 0003 §5.1, §11.2)."""
     from .diagnostics import runtime_syntax_issues
 
+    unknown_version = declared_version_issues(doc)
+    if unknown_version:
+        return unknown_version
     syntax = runtime_syntax_issues(doc)
     if syntax:
         return syntax
@@ -155,13 +175,53 @@ def lint_pack(
     _lint_runtime_version(doc, issues)
     _lint_requirements(doc, issues, checker_registry=checker_registry)
     _lint_monitors(doc, issues, is_pack=True)
+    _lint_pack_requirements_monitored(doc, issues)
     _lint_responses(doc, issues)
     _address_runtime_issues(issues)
     return issues
 
 
+def _lint_pack_requirements_monitored(doc: Dict[str, Any], issues: List[Issue]) -> None:
+    """A pack requirement that no pack monitor observes could not be enforced; composition would have to drop it."""
+    requirements, monitors = doc.get("requirements"), doc.get("monitors")
+    if not isinstance(requirements, list) or not isinstance(monitors, list):
+        return
+    monitored = {mon.get("requirement") for mon in monitors if isinstance(mon, dict)}
+    for index, req in enumerate(requirements):
+        if isinstance(req, dict) and isinstance(req.get("name"), str) and req["name"] not in monitored:
+            issues.append(
+                {
+                    "code": "pack_requirement_unmonitored",
+                    "message": "no pack monitor observes this requirement, so a floor could not enforce it; declare its monitor",
+                    "path": ["requirements", index, "name"],
+                    "severity": "error",
+                }
+            )
+
+
 def _lint_environment(doc: Dict[str, Any], issues: List[Issue]) -> None:
-    return
+    """``environment.snapshot_id`` is an RFC 3339 timestamp (language reference, Environment);
+    ``environment.context`` gives each dotted path once."""
+    environment = doc.get("environment")
+    if isinstance(environment, dict) and duplicate_context_paths(environment.get("context")):
+        issues.append(
+            {
+                "code": "duplicate_assignment_path",
+                "message": "Two entries of environment.context give the same dotted path; give each path once.",
+                "path": ["environment", "context"],
+                "severity": "error",
+            }
+        )
+    snapshot = environment.get("snapshot_id") if isinstance(environment, dict) else None
+    if isinstance(snapshot, str) and _parse_rfc3339(snapshot) is None:
+        issues.append(
+            {
+                "code": "invalid_snapshot_id",
+                "message": "environment.snapshot_id must be an RFC 3339 timestamp, for example 2026-12-01T00:00:00Z",
+                "path": ["environment", "snapshot_id"],
+                "severity": "error",
+            }
+        )
 
 
 def _lint_duplicate_tvars(doc: Dict[str, Any], issues: List[Issue]) -> None:
@@ -187,6 +247,7 @@ def _lint_duplicate_tvars(doc: Dict[str, Any], issues: List[Issue]) -> None:
             )
         else:
             seen[name] = idx
+        _check_scope(decl, ["tvars", idx], name, issues)
 
 
 def _uses_11_constructs(doc: Dict[str, Any]) -> bool:
@@ -942,7 +1003,8 @@ def _check_arms(decl: Dict[str, Any], kind: str, ctx: _CompositeCtx) -> None:
                 tuned = []
             if isinstance(tuned, list):
                 for tp_idx, tp in enumerate(tuned):
-                    if tp not in ctx.tvar_names:
+                    # Issue #230: a list or mapping entry is unhashable; check str first.
+                    if not isinstance(tp, str) or tp not in ctx.tvar_names:
                         ctx.add(
                             "invalid_tuned_param",
                             f"composite '{ctx.name}' tuned_params entry '{tp}' does not "
@@ -1676,12 +1738,27 @@ def _build_type_context(doc: Dict[str, Any]) -> TypeContext:
         for d in (doc.get("cvars") or [])
         if isinstance(d, dict) and isinstance(d.get("name"), str)
     }
+    try:
+        domains = extract_domains(doc.get("tvars") or [])
+        # Gamma is the one the solver and the configuration checker use (tvl.constraint_typing).
+        variables: Dict[str, VarType] = variable_types(doc.get("tvars") or [])
+    except (ValueError, TypeError, ExactLiteralLimitError, OverflowError, RecursionError, MemoryError):
+        # A domain that cannot be read is reported with its declaration; the other tools refuse
+        # the module before they type a formula, so only the declared types are available here.
+        domains = {}
+        variables = {}
+        for name, info in gamma.items():
+            declared = declared_type(info.raw_type, info.domain_values)
+            if declared is not None:
+                variables[name] = declared
     return TypeContext(
         gamma=gamma,
         environment_symbols=environment_symbols,
         issues=issues,
         clause_ids={},
         cvar_names=cvar_names,
+        variables=variables,
+        domains=domains,
     )
 
 
@@ -1762,6 +1839,17 @@ def _lint_tuple_components(name: str, components: List[Any], path: List[Any], is
         _lint_tuple_component_list(name, current, current_path, issues, stack, seen)
 
 
+def _exact_bound(value: Any) -> Optional[Fraction]:
+    """The exact value of a range bound (None for an open end); anything else that is no finite number is refused."""
+    if value is None:
+        return None
+    exact = exact_number_or_none(value)
+    if exact is None or abs(exact.numerator) >= 10**MAX_LITERAL_DIGITS * exact.denominator:
+        # not a finite number, or beyond the exact limits of RFC 0015 section 2.7 (at most 40 digits)
+        raise ValueError("range bound is not a finite number within the exact limits")
+    return exact
+
+
 def _range_component_is_valid(name: str, idx: int, bounds: Any, comp_path: List[Any], issues: List[Issue]) -> bool:
     """Report a malformed or reversed tuple-component ``range``; True when it is usable.
 
@@ -1771,13 +1859,9 @@ def _range_component_is_valid(name: str, idx: int, bounds: Any, comp_path: List[
     try:
         if not (isinstance(bounds, list) and len(bounds) == 2):
             raise ValueError("range must specify [min, max]")
-        try:
-            lo, hi = float(bounds[0]), float(bounds[1])
-            if not (math.isfinite(lo) and math.isfinite(hi)):
-                raise ValueError("range bounds must be finite")
-        except OverflowError:
-            # An integer beyond binary64 is still an exact, finite bound for the model.
-            lo, hi = int(bounds[0]), int(bounds[1])
+        lo, hi = exact_number_or_none(bounds[0]), exact_number_or_none(bounds[1])
+        if lo is None or hi is None:
+            raise ValueError("range bounds must be finite numbers")
         reversed_range = lo > hi
     except (TypeError, ValueError, OverflowError):
         message = f"TVAR '{name}' component {idx} range must be two finite numeric bounds [min, max]"
@@ -1991,7 +2075,7 @@ def _parse_domain(
                 coerced_values: List[Any] = []
                 for item in parsed:
                     try:
-                        coerced_values.append(_coerce_numeric(item, kind))
+                        coerced_values.append(_domain_number(item, kind))
                     except ValueError:
                         issues.append(
                             {
@@ -2017,10 +2101,10 @@ def _parse_domain(
                     )
                     return set(), None, None
                 try:
-                    minimum = float(range_vals[0]) if range_vals[0] is not None else None
-                    maximum = float(range_vals[1]) if range_vals[1] is not None else None
+                    # Exact rationals: a bound is compared as written, never as binary64.
+                    minimum = _exact_bound(range_vals[0])
+                    maximum = _exact_bound(range_vals[1])
                 except (TypeError, ValueError, OverflowError):
-                    # OverflowError: an integer bound beyond binary64 has no float form here.
                     issues.append(
                         {
                             "code": "invalid_range_domain",
@@ -2034,7 +2118,7 @@ def _parse_domain(
                     issues.append(
                         {
                             "code": "invalid_range_domain",
-                            "message": f"TVAR '{name}' range has min > max ({minimum} > {maximum})",
+                            "message": f"TVAR '{name}' range has min > max ({range_vals[0]} > {range_vals[1]})",
                             "path": path + ["domain"],
                             "severity": "error",
                         }
@@ -2044,8 +2128,6 @@ def _parse_domain(
                     and minimum is not None
                     and maximum is not None
                     and minimum <= maximum
-                    and math.isfinite(minimum)
-                    and math.isfinite(maximum)
                     and math.ceil(minimum) > math.floor(maximum)
                 ):
                     # Issue #203: min <= max but no integer lies between them
@@ -2053,15 +2135,11 @@ def _parse_domain(
                     issues.append(
                         {
                             "code": "empty_domain",
-                            "message": f"TVAR '{name}' int range [{minimum}, {maximum}] contains no integer",
+                            "message": f"TVAR '{name}' int range [{range_vals[0]}, {range_vals[1]}] contains no integer",
                             "path": path + ["domain"],
                             "severity": "error",
                         }
                     )
-                if kind == "int":
-                    min_val = float(minimum) if minimum is not None else None
-                    max_val = float(maximum) if maximum is not None else None
-                    return None, min_val, max_val
                 return None, minimum, maximum
             if "registry" in spec:
                 issues.append(
@@ -2079,7 +2157,7 @@ def _parse_domain(
             coerced_list: List[Any] = []
             for item in parsed:
                 try:
-                    coerced_list.append(_coerce_numeric(item, kind))
+                    coerced_list.append(_domain_number(item, kind))
                     converted.add(coerced_list[-1])
                 except ValueError:
                     issues.append(
@@ -2123,47 +2201,17 @@ def _collect_environment_symbols(environment: Any) -> Set[str]:
     return symbols
 
 
-def _enum_member_matches(value: Any, element_type: str) -> bool:
-    if element_type == "str":
-        return isinstance(value, str)
-    if isinstance(value, bool):
-        return False
-    if element_type == "int":
-        return isinstance(value, int)
-    return isinstance(value, (int, float))
+def _domain_number(value: Any, kind: str) -> float | int:
+    """A listed domain value of an ``int`` or ``float`` TVAR, unchanged, or ValueError.
 
-
-def _coerce_numeric(value: Any, kind: str) -> float | int:
-    if kind == "int":
-        if isinstance(value, bool):
-            raise ValueError("bool not allowed")
-        if isinstance(value, int):
-            return value  # exact; float(value) would overflow past binary64
-        if isinstance(value, float) and value.is_integer():
-            return int(value)
-        if isinstance(value, str):
-            # str.isdigit() is False for signed integers ('-5'), wrongly rejecting
-            # negative int-domain values while the float branch accepts them
-            # (issue #50). Validate against the normative -?[0-9]+ grammar
-            # (not bare int(), which also admits '1_000' and ' 5 ') before
-            # parsing the sign.
-            if not _INT_LITERAL_RE.fullmatch(value):
-                raise ValueError("not an int")
-            return int(value)
-        raise ValueError("not an int")
-    if kind == "float":
-        if isinstance(value, bool):
-            raise ValueError("bool not allowed")
-        if isinstance(value, (int, float)):
-            try:
-                return float(value)
-            except OverflowError as exc:
-                raise ValueError("integer too large for a float") from exc
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            raise ValueError("not a float") from None
-    raise ValueError("unsupported kind")
+    Nothing is coerced (a string ``'3'`` or a fractional number is no ``int``): a number is typed by
+    its value, so an integral value has the types int and float and a fractional one only float.
+    """
+    if kind not in {"int", "float"}:
+        raise ValueError("unsupported kind")
+    if not numeric_domain_member_ok(value, kind):
+        raise ValueError("not a valid " + kind)  # typed by value: 3.0 is an integer, 3.5 is not
+    return value
 
 
 def _parse_collection(spec: Any, allow_scalar: bool = False) -> Optional[List[Any]]:
@@ -2234,164 +2282,38 @@ def _parse_value(token: str) -> Any:
         return token
 
 
-def _convert_literal_value(token_type: Optional[str], raw: Any) -> Any:
-    if token_type == "BOOLEAN" and isinstance(raw, str):
-        return raw.lower() == "true"
-    if token_type == "NUMBER" and isinstance(raw, str):
-        return _parse_value(raw)
-    if isinstance(raw, str):
-        return _parse_value(raw)
-    return raw
-
-
-def _expr_has_non_linear(expr: Any) -> bool:
-    """Check if a structural expression contains non-linear operators.
-
-    Affine terms (coefficient * identifier, e.g. ``2*x``) are permitted
-    per the EBNF ``lin_arith_expr`` production.  Only ``/`` and ``^`` are
-    unconditionally non-linear; ``*`` is non-linear only when *both*
-    operands are identifiers (i.e. ``x * y``).
-    """
-    if not isinstance(expr, str):
-        return False
-    # Division and exponentiation are always non-linear
-    if any(token in expr for token in ("/", "^")):
-        return True
-    # For multiplication, check whether every occurrence is affine (number * ident)
-    if "*" not in expr:
-        return False
-    # Pattern: optional sign/number, *, identifier  OR  identifier, *, number
-    _AFFINE_MUL = re.compile(
-        r'(?:^|(?<=[\s(+\-,]))'           # start or preceded by whitespace/operator
-        r'(?:'
-        r'[+-]?\d+(?:\.\d+)?\s*\*\s*'     # number * ...
-        r'[A-Za-z_][A-Za-z0-9_.]*'         # ... identifier
-        r'|'
-        r'[A-Za-z_][A-Za-z0-9_.]*'         # identifier * ...
-        r'\s*\*\s*[+-]?\d+(?:\.\d+)?'      # ... number
-        r')'
-    )
-    # Strip all affine multiplications, then check if any '*' remains
-    stripped = _AFFINE_MUL.sub('', expr)
-    return "*" in stripped
-
-
 def _lint_structural_constraints(doc: Dict[str, Any], issues: List[Issue], context: TypeContext) -> None:
-    constraints = doc.get("constraints") or {}
-    structural = constraints.get("structural") or []
-    if not isinstance(structural, list):
-        return
-
-    for idx, clause in enumerate(structural):
-        if not isinstance(clause, dict):
-            issues.append(
-                {
-                    "code": "malformed_structural_constraint",
-                    "message": f"Structural constraint at index {idx} must be an object, got {clause!r}",
-                    "path": ["constraints", "structural", idx],
-                    "severity": "error",
-                }
-            )
-            continue
-
-        when_expr = clause.get("when")
-        then_expr = clause.get("then")
-        expr_expr = clause.get("expr")
-        extra_keys = set(clause.keys()) - {"when", "then", "expr"}
-        has_when_then = when_expr is not None and then_expr is not None
-        has_expr = expr_expr is not None
-        # Mirror the schema's oneOf({when,then} | {expr}) + additionalProperties:
-        # false: reject a non-dict entry, an entry missing one side of when/then,
-        # an entry carrying both when/then AND expr, or an unrecognised key — the
-        # exact malformed shape the compilers now raise on (issue #15). Without
-        # this, tvl-lint (the one gateless first-class CLI) stayed clean on a
-        # module whose declared constraint is never enforced.
-        if extra_keys or has_when_then == has_expr:
-            issues.append(
-                {
-                    "code": "malformed_structural_constraint",
-                    "message": (
-                        f"Structural constraint at index {idx} does not match the required "
-                        f"{{when, then}} or {{expr}} shape (extra keys: {sorted(extra_keys)!r}): {clause!r}"
-                    ),
-                    "path": ["constraints", "structural", idx],
-                    "severity": "error",
-                }
-            )
-            continue
-
-        for field in ("when", "then", "expr"):
-            expr = clause.get(field)
-            expr_path = ["constraints", "structural", idx, field]
-            _check_structural_expression(expr, expr_path, context, issues)
+    """The issues of the one reading of the constraints, then the domain checks of the sound formulas."""
+    analysis = analyse_structural(structural_section(doc), context.variables, context.cvar_names)
+    for record in analysis.entries:
+        for name in ("when", "then", "expr"):
+            formula = record.formulas.get(name)
+            if formula is None:
+                continue
+            if formula.dnf is not None:
+                for clause_idx, clause in enumerate(formula.dnf.clauses):
+                    clause_hash = hashlib.sha1(clause_to_string(clause).encode("utf-8")).hexdigest()[:8]
+                    context.clause_ids[tuple(formula.path + ["literal", clause_idx])] = f"{clause_idx}#{clause_hash}"
+        # The issues are the shared list, in its order; the clause id is the linter's own addition.
+        for issue in record.issues:
+            path = issue["path"]
+            clause_id = context.clause_ids.get(tuple(path[:-1])) if "literal" in path else None
+            issues.append({**issue, "clause_id": clause_id} if clause_id is not None else dict(issue))
+        # The domain comes last: a formula with an issue is reported for that issue only.
+        for formula in record.formulas.values():
+            if formula.issues or formula.dnf is None:
+                continue
+            for clause_idx, clause in enumerate(formula.dnf.clauses):
+                for lit_idx, literal in enumerate(clause):
+                    _check_literal_domain(literal, formula.path + ["literal", clause_idx, lit_idx], context, issues)
 
 
-def _supports_ordering(type_info: "TypeInfo") -> bool:
-    """T-Cmp: ordering needs elem(tau) in {int, float}; numeric enums qualify, string/bool enums do not."""
-    if type_info.kind in {"int", "float"}:
-        return True
-    if type_info.kind == "enum":
-        values = type_info.domain_values
-        return bool(values) and all(
-            isinstance(v, (int, float)) and not isinstance(v, bool) for v in values
-        )
-    return False
+def _check_literal_domain(literal: Literal, path: List[Any], context: TypeContext, issues: List[Issue]) -> None:
+    """A well-typed atom against the declared domain (``constraint_value_out_of_domain``, ``float_equality``).
 
-
-def _check_structural_expression(expr: Any, path: List[Any], context: TypeContext, issues: List[Issue]) -> None:
-    if expr is None:
-        return
-    if isinstance(expr, list):
-        for idx, item in enumerate(expr):
-            _check_structural_expression(item, path + [idx], context, issues)
-        return
-    if not isinstance(expr, str):
-        issues.append(
-            {
-                "code": "invalid_constraint_expression",
-                "message": "Structural constraint expressions must be strings",
-                "path": path,
-                "severity": "error",
-            }
-        )
-        return
-
-    text = expr.strip()
-    if not text:
-        return
-
-    if _expr_has_non_linear(text):
-        issues.append(
-            {
-                "code": "non_linear_structural",
-                "message": "Structural constraint contains non-linear operator (*, /, ^)",
-                "path": path,
-                "severity": "error",
-            }
-        )
-    try:
-        dnf = parse_expression(text)
-    except StructuralParseError as exc:
-        issues.append(
-            {
-                "code": "invalid_structural_expression",
-                "message": f"Unable to parse structural constraint: {exc}",
-                "path": path,
-                "severity": "error",
-            }
-        )
-        return
-
-    for clause_idx, clause in enumerate(dnf.clauses):
-        clause_path = tuple(path + ["literal", clause_idx])
-        clause_hash = hashlib.sha1(clause_to_string(clause).encode("utf-8")).hexdigest()[:8]
-        context.clause_ids[clause_path] = f"{clause_idx}#{clause_hash}"
-        for lit_idx, literal in enumerate(clause):
-            literal_path = path + ["literal", clause_idx, lit_idx]
-            _typecheck_literal(literal, literal_path, context, issues)
-
-
-def _typecheck_literal(literal: Literal, path: List[Any], context: TypeContext, issues: List[Issue]) -> None:
+    Whether an atom is well typed is decided by :func:`tvl.constraint_typing.check_formula`, which
+    the solver and the configuration validator also run; nothing is decided here.
+    """
     clause_id = context.clause_ids.get(tuple(path[:-1]))
 
     def add(issue: Issue) -> None:
@@ -2399,151 +2321,14 @@ def _typecheck_literal(literal: Literal, path: List[Any], context: TypeContext, 
             issue.setdefault("clause_id", clause_id)
         issues.append(issue)
 
-    type_info = context.gamma.get(literal.ident)
-    if type_info is None:
-        if literal.ident in context.cvar_names:
-            # RFC 0001 §3.2/P5: cvars are governed but NOT searched — they
-            # never enter Γ or the SAT encoding. Precise diagnostic, not the
-            # generic undeclared_tvar.
-            add(
-                {
-                    "code": "cvar_in_structural_constraint",
-                    "message": (
-                        f"Structural constraint references CVAR '{literal.ident}' — "
-                        "calibrated variables are governed but not searched; "
-                        "substitute as a constant if intended"
-                    ),
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-            return
-        add(
-            {
-                "code": "undeclared_tvar",
-                "message": f"Structural constraint references undeclared TVAR '{literal.ident}'",
-                "path": path,
-                "severity": "error",
-            }
-        )
-        return
-
+    type_info = context.gamma[literal.ident]
     if literal.kind == "interval":
-        lower_raw, upper_raw, left_op, right_op = literal.values
-        try:
-            lower = float(lower_raw)
-            upper = float(upper_raw)
-        except ValueError:
-            add(
-                {
-                    "code": "invalid_interval",
-                    "message": f"Interval bounds must be numeric; got {lower_raw!r}, {upper_raw!r}",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-            return
-        if not _supports_ordering(type_info):
-            add(
-                {
-                    "code": "constraint_operator_type_mismatch",
-                    "message": f"Intervals are only valid for numeric TVARs; '{literal.ident}' is {type_info.kind}",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-            return
-        if left_op == "<" and type_info.kind == "int":
-            add(
-                {
-                    "code": "unsupported_strict_interval",
-                    "message": f"Strict '<' bounds are not supported for integer TVAR '{literal.ident}'",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-        _check_numeric_bound(lower, type_info, path, add)
-        _check_numeric_bound(upper, type_info, path, add)
-        return
-
-    if literal.kind == "membership":
-        if literal.value_types:
-            values = [_convert_literal_value(t, v) for t, v in zip(literal.value_types, literal.values)]
-        else:
-            values = [_parse_value(token) for token in literal.values]
-        for value in values:
-            for issue_obj in _check_value_against_type(value, type_info, path):
-                add(issue_obj)
-        return
-
+        return  # a bound is typed (T-Interval); it is not a value of the TVAR
+    pairs = list(zip(literal.value_types, literal.values))
+    if literal.kind == "comparison" and literal.operator in {"<", "<=", ">", ">="}:
+        return  # an ordering compares with a bound, not a value of the domain
     if literal.kind == "comparison":
-        op = "==" if literal.operator == "=" else literal.operator
-        rhs_raw = literal.values[0]
-        value_type = literal.value_types[0] if literal.value_types else None
-        if value_type == "IDENT":
-            other = context.gamma.get(rhs_raw)
-            if other is None and rhs_raw in context.cvar_names:
-                # RFC 0001 §3.2/P5: CVAR referenced on the RHS of a TVAR
-                # equality — same precise diagnostic as the LHS path.
-                add(
-                    {
-                        "code": "cvar_in_structural_constraint",
-                        "message": (
-                            f"Structural constraint references CVAR '{rhs_raw}' — "
-                            "calibrated variables are governed but not searched; "
-                            "substitute as a constant if intended"
-                        ),
-                        "path": path,
-                        "severity": "error",
-                    }
-                )
-                return
-            if other is not None:
-                if op not in {"==", "!=", "="}:
-                    add(
-                        {
-                            "code": "constraint_operator_type_mismatch",
-                            "message": f"Only equality is supported between TVARs; found operator '{op}'",
-                            "path": path,
-                            "severity": "error",
-                        }
-                    )
-                    return
-                if not _are_types_compatible(type_info, other):
-                    add(
-                        {
-                            "code": "constraint_type_mismatch",
-                            "message": f"TVAR '{literal.ident}' ({type_info.raw_type}) is not compatible with '{rhs_raw}' ({other.raw_type})",
-                            "path": path,
-                            "severity": "error",
-                        }
-                    )
-                return
-            if type_info.kind in {"enum", "tuple", "callable"}:
-                value = rhs_raw
-            else:
-                add(
-                    {
-                        "code": "undeclared_tvar",
-                        "message": f"Structural constraint references undeclared TVAR '{rhs_raw}'",
-                        "path": path,
-                        "severity": "error",
-                    }
-                )
-                return
-        else:
-            value = _convert_literal_value(value_type, rhs_raw)
-        if op in {"<", "<=", ">", ">="} and not _supports_ordering(type_info):
-            add(
-                {
-                    "code": "constraint_operator_type_mismatch",
-                    "message": f"Operator '{op}' requires numeric TVAR; '{literal.ident}' is {type_info.kind}",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-            return
-        if op in {"==", "!=", "="} and type_info.kind == "float" and isinstance(value, (int, float)):
+        if literal.operator in {"=", "==", "!="} and type_info.kind == "float" and pairs[0][0] == "NUMBER":
             add(
                 {
                     "code": "float_equality",
@@ -2552,202 +2337,30 @@ def _typecheck_literal(literal: Literal, path: List[Any], context: TypeContext, 
                     "severity": "warning",
                 }
             )
-        for issue_obj in _check_value_against_type(value, type_info, path):
-            add(issue_obj)
-        return
-
-    add(
-        {
-            "code": "unsupported_structural_literal",
-            "message": "Structural literal could not be analysed",
-            "path": path,
-            "severity": "error",
-        }
-    )
-
-
-def _check_numeric_bound(value: float, type_info: TypeInfo, path: List[Any], add_issue) -> None:
-    if type_info.minimum is not None and value < float(type_info.minimum):
-        add_issue(
-            {
-                "code": "constraint_value_out_of_domain",
-                "message": f"Value {value} is below minimum {type_info.minimum} for TVAR '{type_info.name}'",
-                "path": path,
-                "severity": "error",
-            }
-        )
-    if type_info.maximum is not None and value > float(type_info.maximum):
-        add_issue(
-            {
-                "code": "constraint_value_out_of_domain",
-                "message": f"Value {value} exceeds maximum {type_info.maximum} for TVAR '{type_info.name}'",
-                "path": path,
-                "severity": "error",
-            }
-        )
-
-
-def _check_value_against_type(value: Any, type_info: TypeInfo, path: List[Any]) -> List[Issue]:
-    issues: List[Issue] = []
-    kind = type_info.kind
-    if kind == "bool":
-        if not isinstance(value, bool):
-            issues.append(
-                {
-                    "code": "constraint_type_mismatch",
-                    "message": f"Expected boolean literal for TVAR '{type_info.name}', got {value!r}",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-        return issues
-
-    if kind in {"enum", "tuple", "callable"}:
-        if isinstance(value, (bool, dict, list)):
-            issues.append(
-                {
-                    "code": "constraint_type_mismatch",
-                    "message": f"Enumerated TVAR '{type_info.name}' must compare against scalar literals",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-            return issues
-        if type_info.domain_values and value not in type_info.domain_values:
-            issues.append(
+    domain = context.domains.get(literal.ident)
+    if domain is None or domain.unresolved or (domain.kind == "enum" and not domain.values):
+        return  # a registry domain lists nothing here
+    for kind, raw in pairs:
+        if kind == "IDENT" and raw in context.gamma:
+            continue  # it names a TVAR; the type check resolved it
+        value = raw if kind == "IDENT" else _token_value(kind, raw)
+        if kind == "NUMBER":
+            exact = bounded_fraction(raw)  # a number is typed by its value: 2.0 is the integer 2
+            value = int(exact) if exact.denominator == 1 else exact
+        if not domain.contains(value):
+            add(
                 {
                     "code": "constraint_value_out_of_domain",
-                    "message": f"Value {value!r} is not in domain for TVAR '{type_info.name}'",
+                    "message": f"{_value_text(kind, raw)} is not in the domain of TVAR '{type_info.name}'",
                     "path": path,
                     "severity": "error",
                 }
             )
-        return issues
-
-    if kind in {"int", "float"}:
-        try:
-            numeric = _coerce_numeric(value, kind)
-        except ValueError:
-            if kind == "int" and isinstance(value, float) and not isinstance(value, bool):
-                # T-Cmp requires the literal to have type elem(int) = int; a fractional
-                # literal has type float, so it is the fractionality that is wrong.
-                message = (
-                    f"Fractional literal {value!r} cannot be compared with int TVAR "
-                    f"'{type_info.name}' (T-Cmp requires an integer literal)"
-                )
-            else:
-                message = f"Expected numeric literal for TVAR '{type_info.name}', got {value!r}"
-            issues.append(
-                {
-                    "code": "constraint_type_mismatch",
-                    "message": message,
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-            return issues
-        if type_info.minimum is not None and float(numeric) < float(type_info.minimum):
-            issues.append(
-                {
-                    "code": "constraint_value_out_of_domain",
-                    "message": f"Value {numeric} is below minimum {type_info.minimum} for TVAR '{type_info.name}'",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-        if type_info.maximum is not None and float(numeric) > float(type_info.maximum):
-            issues.append(
-                {
-                    "code": "constraint_value_out_of_domain",
-                    "message": f"Value {numeric} exceeds maximum {type_info.maximum} for TVAR '{type_info.name}'",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-        if type_info.domain_values and numeric not in type_info.domain_values:
-            issues.append(
-                {
-                    "code": "constraint_value_out_of_domain",
-                    "message": f"Value {numeric} is not listed in domain for TVAR '{type_info.name}'",
-                    "path": path,
-                    "severity": "error",
-                }
-            )
-        return issues
-
-    return issues
-def _split_type_args(raw: str) -> Optional[List[str]]:
-    """Top-level comma-separated component types of ``tuple[...]``; None if not parseable."""
-    text = raw.strip()
-    if not text.startswith("tuple[") or not text.endswith("]"):
-        return None
-    inner = text[len("tuple["):-1]
-    parts: List[str] = []
-    depth = 0
-    cur = ""
-    for ch in inner:
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-        if ch == "," and depth == 0:
-            parts.append(cur.strip())
-            cur = ""
-        else:
-            cur += ch
-    if cur.strip():
-        parts.append(cur.strip())
-    return parts
 
 
-def _canonical_type(raw: str) -> Optional[str]:
-    """Whitespace-free spelling of a declared type, with tuple components canonicalised.
-
-    Returns None when a ``tuple[...]`` cannot be split into components.
-    """
-    text = "".join(raw.split())
-    if text.lower().startswith("tuple["):
-        parts = _split_type_args(text)
-        if parts is None:
-            return None
-        canon = [_canonical_type(part) for part in parts]
-        if any(part is None for part in canon):
-            return None
-        return "tuple[" + ",".join(canon) + "]"  # type: ignore[arg-type]
-    if text.lower().startswith("callable["):
-        return "callable[" + text[len("callable["):]  # the protocol identifier keeps its case
-    return text.lower()
-
-
-def _elem_type(raw: str) -> Optional[str]:
-    """Definition 4.2: elem(enum[τ]) = τ; every other type is its own element type."""
-    canon = _canonical_type(raw)
-    if canon is not None and canon.startswith("enum[") and canon.endswith("]"):
-        return canon[len("enum["):-1]
-    return canon
-
-
-def _component_types_compatible(left: str, right: str) -> bool:
-    """T-TupleVarEq: both tuples have the same type tuple[τ₁,...,τₙ] (same arity and τᵢ)."""
-    lc, rc = _canonical_type(left), _canonical_type(right)
-    if lc is None or rc is None:
-        return True  # unparseable tuple types are reported elsewhere
-    return lc == rc
-
-
-def _are_types_compatible(lhs: TypeInfo, rhs: TypeInfo) -> bool:
-    """Whether ``x = y`` between two TVARs is well-typed (formal semantics §4.6-4.7).
-
-    Scalars follow T-TVarEq, elem(τ) = elem(τ'), so ``int = enum[int]`` is
-    well-typed while ``int = float`` and ``enum[str] = enum[int]`` are not: the
-    typing rules have no numeric widening. Tuples follow T-TupleVarEq.
-    """
-    if lhs.kind == "tuple" or rhs.kind == "tuple":
-        if lhs.kind != rhs.kind:
-            return False
-        return _component_types_compatible(lhs.raw_type, rhs.raw_type)
-    left, right = _elem_type(lhs.raw_type), _elem_type(rhs.raw_type)
-    return left is not None and left == right
+def _value_text(kind: str, raw: Any) -> str:
+    text = "a tuple" if kind == "TUPLE_VAL" else f"{str(raw)[:40]!r}"
+    return f"The {kind.lower().replace('tuple_val', 'tuple')} {text}"
 
 
 def _lint_derived_constraints(doc: Dict[str, Any], issues: List[Issue], context: TypeContext) -> None:
@@ -2763,7 +2376,13 @@ def _lint_derived_constraints(doc: Dict[str, Any], issues: List[Issue], context:
             continue
         expr = clause.get("require")
         path = ["constraints", "derived", idx, "require"]
-        if isinstance(expr, str) and any(token in expr for token in _NON_LINEAR_TOKENS_DERIVED):
+        if not isinstance(expr, str):
+            continue
+        # The tokens are the evaluator's (tvl.operational.derived_tokens): a number such as 1e-3 is
+        # one number token, never a symbol.
+        tokens = derived_tokens(expr)
+        reported = len(issues)
+        if any(kind == "other" and text in _NON_LINEAR_TOKENS_DERIVED for kind, text in tokens):
             issues.append(
                 {
                     "code": "non_linear_derived",
@@ -2772,53 +2391,62 @@ def _lint_derived_constraints(doc: Dict[str, Any], issues: List[Issue], context:
                     "severity": "error",
                 }
             )
-        if isinstance(expr, str):
-            if "env.bindings." in expr:
-                issues.append(
-                    {
-                        "code": "derived_references_bindings",
-                        "message": "Operational preconditions must not reference environment.bindings. Bindings are opaque deployment references, not numeric operational symbols.",
-                        "path": path,
-                        "severity": "error",
-                    }
-                )
-            tokens = set(_IDENTIFIER_TOKEN_RE.findall(expr))
-            invalid_env_tokens = sorted(
-                token for token in tokens if token.startswith("env.") and not token.startswith("env.context.")
+        symbols = {text for kind, text in tokens if kind == "ident"}
+        if any(symbol.startswith("env.bindings.") for symbol in symbols):
+            issues.append(
+                {
+                    "code": "derived_references_bindings",
+                    "message": "Operational preconditions must not reference environment.bindings. Bindings are opaque deployment references, not numeric operational symbols.",
+                    "path": path,
+                    "severity": "error",
+                }
             )
-            for token in invalid_env_tokens:
-                if token.startswith("env.bindings.") or token.startswith("env.components."):
-                    continue
-                issues.append(
-                    {
-                        "code": "derived_invalid_symbol_reference",
-                        "message": f"Operational preconditions may reference only env.context.* symbols; found '{token}'",
-                        "path": path,
-                        "severity": "error",
-                    }
-                )
-            offending = sorted(tokens & gamma_names)
-            if offending:
-                issues.append(
-                    {
-                        "code": "derived_references_tvar",
-                        "message": f"Derived constraint must not reference TVARs; found {', '.join(offending)}",
-                        "path": path,
-                        "severity": "error",
-                    }
-                )
-            bare_tokens = sorted(
-                token for token in tokens if not token.startswith("env.") and token not in gamma_names
+        invalid_env_tokens = sorted(
+            token for token in symbols if token.startswith("env.") and not token.startswith("env.context.")
+        )
+        for token in invalid_env_tokens:
+            if token.startswith("env.bindings.") or token.startswith("env.components."):
+                continue
+            issues.append(
+                {
+                    "code": "derived_invalid_symbol_reference",
+                    "message": f"Operational preconditions may reference only env.context.* symbols; found '{token}'",
+                    "path": path,
+                    "severity": "error",
+                }
             )
-            for token in bare_tokens:
-                issues.append(
-                    {
-                        "code": "derived_invalid_symbol_reference",
-                        "message": f"Operational preconditions may reference only env.context.* symbols; found '{token}'",
-                        "path": path,
-                        "severity": "error",
-                    }
-                )
+        offending = sorted(symbols & gamma_names)
+        if offending:
+            issues.append(
+                {
+                    "code": "derived_references_tvar",
+                    "message": f"Derived constraint must not reference TVARs; found {', '.join(offending)}",
+                    "path": path,
+                    "severity": "error",
+                }
+            )
+        bare_tokens = sorted(
+            token for token in symbols if not token.startswith("env.") and token not in gamma_names
+        )
+        for token in bare_tokens:
+            issues.append(
+                {
+                    "code": "derived_invalid_symbol_reference",
+                    "message": f"Operational preconditions may reference only env.context.* symbols; found '{token}'",
+                    "path": path,
+                    "severity": "error",
+                }
+            )
+        # Accept exactly what the operational check accepts: any other form is refused here too (== included).
+        if len(issues) == reported and not derived_expression_supported(expr):
+            issues.append(
+                {
+                    "code": "unsupported_derived_expression",
+                    "message": "A derived constraint must be of the form symbol OP value where OP is <=, >=, <, >, or =",
+                    "path": path,
+                    "severity": "error",
+                }
+            )
 
 
 def _lint_objectives(doc: Dict[str, Any], issues: List[Issue]) -> None:
@@ -2871,20 +2499,29 @@ def _lint_objectives(doc: Dict[str, Any], issues: List[Issue]) -> None:
             issues.append(
                 {
                     "code": "legacy_objective_epsilon",
-                    "message": f"Objective '{name}' uses legacy epsilon; move value to promotion_policy.min_effect['{name}']",
+                    "message": f"Objective '{name}' uses epsilon, which is no longer accepted; move the value to promotion_policy.min_effect['{name}']",
                     "path": ["objectives", idx, "epsilon"],
-                    "severity": "warning",
+                    "severity": "error",
                 }
             )
         if band:
             path = ["objectives", idx, "band"]
             target = band.get("target")
             if isinstance(target, list):
-                if len(target) != 2 or not all(_is_number(x) for x in target):
+                if len(target) != 2 or not all(_is_finite_number(x) for x in target):
                     issues.append(
                         {
                             "code": "invalid_band_target",
                             "message": f"Banded objective '{name}' target must be [low, high] numbers",
+                            "path": path + ["target"],
+                            "severity": "error",
+                        }
+                    )
+                elif not all(_fits_float(x) for x in target):
+                    issues.append(
+                        {
+                            "code": "invalid_band_target",
+                            "message": f"Banded objective '{name}' target bounds must be within the float range",
                             "path": path + ["target"],
                             "severity": "error",
                         }
@@ -2903,12 +2540,30 @@ def _lint_objectives(doc: Dict[str, Any], issues: List[Issue]) -> None:
             elif isinstance(target, dict):
                 center = target.get("center")
                 tol = target.get("tol")
-                if not _is_number(center) or not _is_number(tol):
+                if not _is_finite_number(center) or not _is_finite_number(tol):
                     issues.append(
                         {
                             "code": "invalid_band_center_tol",
                             "message": f"Banded objective '{name}' requires numeric center/tol",
                             "path": path + ["target"],
+                            "severity": "error",
+                        }
+                    )
+                elif not _fits_float(center):
+                    issues.append(
+                        {
+                            "code": "invalid_band_center_tol",
+                            "message": f"Banded objective '{name}' center must be within the float range",
+                            "path": path + ["target", "center"],
+                            "severity": "error",
+                        }
+                    )
+                elif not _fits_float(tol):
+                    issues.append(
+                        {
+                            "code": "invalid_band_center_tol",
+                            "message": f"Banded objective '{name}' tol must be within the float range",
+                            "path": path + ["target", "tol"],
                             "severity": "error",
                         }
                     )
@@ -2931,13 +2586,20 @@ def _lint_objectives(doc: Dict[str, Any], issues: List[Issue]) -> None:
                     }
                 )
 
-            alpha = band.get("alpha")
-            if not _is_number(alpha) or not (0 < float(alpha) <= 1):
+            # A band without its own alpha uses the policy's, and the alpha in force must be in (0, 0.5).
+            inherited = "alpha" not in band
+            policy = doc.get("promotion_policy")
+            alpha = (policy.get("alpha", 0.05) if isinstance(policy, dict) else 0.05) if inherited else band["alpha"]
+            if not _is_number(alpha) or not _fits_float(alpha) or not (0 < float(alpha) < 0.5):
                 issues.append(
                     {
                         "code": "invalid_band_alpha",
-                        "message": f"Banded objective '{name}' alpha must be in (0, 1]",
-                        "path": path + ["alpha"],
+                        "message": (
+                            f"Banded objective '{name}' uses promotion_policy.alpha, which must be greater than 0 and below 0.5 for a band"
+                            if inherited
+                            else f"Banded objective '{name}' alpha must be greater than 0 and below 0.5"
+                        ),
+                        "path": path if inherited else path + ["alpha"],
                         "severity": "error",
                     }
                 )
@@ -2963,7 +2625,7 @@ def _lint_promotion_policy(doc: Dict[str, Any], issues: List[Issue]) -> None:
     # An omitted alpha takes the documented default (0.05); an explicit value,
     # including null, must still be a number in (0, 1).
     alpha = policy.get("alpha", 0.05)
-    if not _is_number(alpha) or not (0 < float(alpha) < 1):
+    if not _is_number(alpha) or not _fits_float(alpha) or not (0 < float(alpha) < 1):
         issues.append(
             {
                 "code": "invalid_alpha",
@@ -3004,7 +2666,16 @@ def _lint_promotion_policy(doc: Dict[str, Any], issues: List[Issue]) -> None:
                 )
             else:
                 value = min_effect.get(name)
-                if not _is_number(value) or float(value) < 0:
+                if _is_finite_number(value) and not _fits_float(value):
+                    issues.append(
+                        {
+                            "code": "invalid_min_effect",
+                            "message": f"promotion_policy.min_effect['{name}'] must be a finite number >= 0 within the float range",
+                            "path": ["promotion_policy", "min_effect", name],
+                            "severity": "error",
+                        }
+                    )
+                elif not _is_finite_number(value) or float(value) < 0:
                     issues.append(
                         {
                             "code": "invalid_min_effect",
@@ -3059,7 +2730,7 @@ def _lint_promotion_policy(doc: Dict[str, Any], issues: List[Issue]) -> None:
                 )
             else:
                 seen_names[name] = idx
-        if not _is_number(threshold) or not (0 <= float(threshold) <= 1):
+        if not _is_number(threshold) or not _fits_float(threshold) or not (0 <= float(threshold) <= 1):
             issues.append(
                 {
                     "code": "invalid_chance_threshold",
@@ -3068,7 +2739,7 @@ def _lint_promotion_policy(doc: Dict[str, Any], issues: List[Issue]) -> None:
                     "severity": "error",
                 }
             )
-        if not _is_number(confidence) or not (0 < float(confidence) < 1):
+        if not _is_number(confidence) or not _fits_float(confidence) or not (0 < float(confidence) < 1):
             issues.append(
                 {
                     "code": "invalid_chance_confidence",
@@ -3160,7 +2831,7 @@ def _lint_exploration(doc: Dict[str, Any], issues: List[Issue]) -> None:
     budgets = exploration.get("budgets")
     if isinstance(budgets, dict):
         max_trials = budgets.get("max_trials")
-        if max_trials is not None and (not isinstance(max_trials, int) or max_trials <= 0):
+        if max_trials is not None and (not _is_int_strict(max_trials) or max_trials <= 0):
             issues.append(
                 {
                     "code": "invalid_max_trials",
@@ -3169,11 +2840,29 @@ def _lint_exploration(doc: Dict[str, Any], issues: List[Issue]) -> None:
                     "severity": "error",
                 }
             )
+        max_spend = budgets.get("max_spend_usd")
+        # Issue #252: the schema bound (minimum 0) is false for NaN, so the lint is the gate.
+        # Issue #224: a positive integer beyond the float range is named as such; a negative one keeps its message.
+        if max_spend is not None and _is_number(max_spend) and max_spend > 0 and not _fits_float(max_spend):
+            message = "exploration.budgets.max_spend_usd must be a finite number >= 0 within the float range"
+        elif max_spend is not None and (not _is_finite_number(max_spend) or max_spend < 0):
+            message = "exploration.budgets.max_spend_usd must be a finite number >= 0"
+        else:
+            message = None
+        if message is not None:
+            issues.append(
+                {
+                    "code": "invalid_budget_max_spend",
+                    "message": message,
+                    "path": ["exploration", "budgets", "max_spend_usd"],
+                    "severity": "error",
+                }
+            )
 
     parallelism = exploration.get("parallelism")
     if isinstance(parallelism, dict):
         max_parallel = parallelism.get("max_parallel_trials")
-        if max_parallel is not None and (not isinstance(max_parallel, int) or max_parallel <= 0):
+        if max_parallel is not None and (not _is_int_strict(max_parallel) or max_parallel <= 0):
             issues.append(
                 {
                     "code": "invalid_parallelism",
@@ -3189,7 +2878,16 @@ def _lint_exploration(doc: Dict[str, Any], issues: List[Issue]) -> None:
         if metric == "hypervolume_improvement":
             threshold = convergence.get("threshold")
             window = convergence.get("window")
-            if threshold is None or not _is_number(threshold) or float(threshold) <= 0:
+            if _is_finite_number(threshold) and not _fits_float(threshold):
+                issues.append(
+                    {
+                        "code": "invalid_convergence_threshold",
+                        "message": "hypervolume_improvement convergence requires a threshold > 0 within the float range",
+                        "path": ["exploration", "convergence", "threshold"],
+                        "severity": "error",
+                    }
+                )
+            elif threshold is None or not _is_finite_number(threshold) or float(threshold) <= 0:
                 issues.append(
                     {
                         "code": "invalid_convergence_threshold",
@@ -3198,7 +2896,7 @@ def _lint_exploration(doc: Dict[str, Any], issues: List[Issue]) -> None:
                         "severity": "error",
                     }
                 )
-            if window is None or not isinstance(window, int) or window <= 0:
+            if window is None or not _is_int_strict(window) or window <= 0:
                 issues.append(
                     {
                         "code": "invalid_convergence_window",
@@ -3211,6 +2909,25 @@ def _lint_exploration(doc: Dict[str, Any], issues: List[Issue]) -> None:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """A number that is not NaN or an infinity (issue #252: every comparison with NaN is false)."""
+    return _is_number(value) and (isinstance(value, int) or math.isfinite(value))
+
+
+def _fits_float(value: Any) -> bool:
+    """False for an integer that float() cannot represent (e.g. 10**400): a malformed value, not a crash."""
+    try:
+        float(value)
+    except OverflowError:
+        return False
+    return True
+
+
+def _display_number(value: Any) -> Any:
+    """``float(value)`` for a message, or the exact text when binary64 cannot hold it."""
+    return float(value) if _fits_float(value) else str(value)
 
 
 # -----------------------------------------------------------------------------
@@ -3263,9 +2980,9 @@ def check_formal_verification_scope(doc: Dict[str, Any], precision: int = 1000) 
                 "code": "unverifiable_registry_domain",
                 "severity": "warning",
                 "message": (
-                    f"TVAR '{name}' uses a registry domain, which is outside "
-                    "the formally verified subset. SMT encoding soundness "
-                    "(Theorem 8.1) does not apply."
+                    f"TVAR '{name}' uses a registry domain, which the Lean "
+                    "proofs do not model. The encoding theorem "
+                    "(Theorem 8.1) does not cover it."
                 ),
                 "path": ["tvars", idx, "domain", "registry"],
                 "formal_property": "Registry domains have undefined resolve(E_τ, R) semantics",
@@ -3277,9 +2994,9 @@ def check_formal_verification_scope(doc: Dict[str, Any], precision: int = 1000) 
                 "code": "unverifiable_callable_type",
                 "severity": "warning",
                 "message": (
-                    f"TVAR '{name}' uses a callable type, which is outside "
-                    "the formally verified subset. Type safety theorems "
-                    "do not apply to callable-typed TVARs."
+                    f"TVAR '{name}' uses a callable type, which the Lean "
+                    "proofs do not model. Their type soundness result does "
+                    "not cover callable-typed TVARs."
                 ),
                 "path": ["tvars", idx, "type"],
                 "formal_property": "'Implements protocol' is not formally defined",
@@ -3321,10 +3038,9 @@ def _outside_proved_subset_issues(doc: Dict[str, Any]) -> List[Issue]:
             "code": "outside_proved_subset",
             "severity": "info",
             "message": (
-                f"Module uses {label}, which is outside the machine-proved "
-                "(Lean) subset. Proved guarantees (type soundness, SMT "
-                "encoding soundness) do not cover this construct. See "
-                "proofs/PROOF_SUMMARY.md."
+                f"Module uses {label}, which the Lean proofs do not model. "
+                "Their results cover only the constructs they model, and "
+                "say nothing about this one. See proofs/PROOF_SUMMARY.md."
             ),
             "path": [key],
             "construct": key,
@@ -3419,8 +3135,8 @@ def _check_values_alignment(
         "severity": "warning",
         "message": (
             f"TVAR '{name}' has domain value {value} which is not aligned to "
-            f"precision P={precision}: {value} × {precision} = {float(exact * precision)} "
-            f"is not an integer. SMT encoding soundness (Theorem 8.1) does not hold."
+            f"precision P={precision}: {value} × {precision} = {_display_number(exact * precision)} "
+            f"is not an integer. A precondition of the encoding theorem (Theorem 8.1), precision alignment, is not met, so the theorem does not cover this domain."
             f"{_precision_suggestion(exact_alignment_precision)}"
         ),
         "path": ["tvars", idx, "domain"],
@@ -3483,15 +3199,15 @@ def _check_resolution_alignment(
 ) -> Issue:
     """Issue for a range whose (effective) resolution r has r·P ∉ ℤ."""
     exact_alignment_precision = _compute_exact_alignment_precision([resolution])
-    shown = float(resolution)
+    shown = _display_number(resolution)
     described = f"the default resolution {shown} for float ranges" if implicit else f"resolution {shown}"
     return {
         "code": "inadequate_precision",
         "severity": "warning",
         "message": (
             f"TVAR '{name}' has {described} which is not "
-            f"aligned to precision P={precision}. SMT encoding "
-            f"soundness (Theorem 8.1) may not hold."
+            f"aligned to precision P={precision}. A precondition of the "
+            f"encoding theorem (Theorem 8.1), precision alignment, may not be met, so the theorem may not cover this domain."
             f"{_precision_suggestion(exact_alignment_precision)}"
         ),
         "path": ["tvars", idx, "domain"],
@@ -3541,7 +3257,7 @@ def _check_value_collisions(
             f"TVAR '{name}' has domain values that collide under "
             f"precision P={precision}. Values {collision[0]} and "
             f"{collision[1]} both map to {collision[2]}. "
-            f"SMT encoding soundness (Theorem 8.1) does not hold."
+            f"A precondition of the encoding theorem (Theorem 8.1), precision alignment, is not met, so the theorem does not cover this domain."
             f"{suggestion}"
         ),
         "path": ["tvars", idx, "domain"],
@@ -3584,10 +3300,10 @@ def _compute_exact_alignment_precision(values: Sequence[Any]) -> Optional[int]:
 # TVL 1.3 Runtime Lints (RFC 0003 §4, §5, §7, §9, §10, §11)
 # -----------------------------------------------------------------------------
 
-_RUNTIME_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_CODE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
-_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
-_CUSTOMER_CHECKER_RE = re.compile(r"^customer:[A-Za-z_][A-Za-z0-9_]*$")
+_RUNTIME_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+_CODE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
+_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}\Z")
+_CUSTOMER_CHECKER_RE = re.compile(r"^customer:[A-Za-z_][A-Za-z0-9_]*\Z")
 
 _REQ_KINDS = {"rate_bound", "zero_tolerance", "recovery_time", "evidence_liveness", "aggregate_bound"}
 _AGG_OPS = {"sum", "mean"}
@@ -3690,6 +3406,73 @@ def _is_int_strict(value: Any) -> bool:
     return type(value) is int
 
 
+_POWER_EXACT_LIMIT = 256
+
+
+def _is_nth_power_of(root: int, exponent: int, target: int) -> bool:
+    """``root ** exponent == target`` for positive integers, never building a large power."""
+    if root == 1:
+        return target == 1
+    length = root.bit_length()
+    # root**exponent has between exponent*(length-1)+1 and exponent*length bits.
+    if not (exponent * (length - 1) < target.bit_length() <= exponent * length):
+        return False
+    return root**exponent == target
+
+
+def _power_compare(base: Fraction, exponent: int, bound: Fraction) -> int:
+    """The sign of ``base ** exponent - bound`` (-1, 0 or 1), without building a large power.
+
+    A short power is computed exactly. For a long one, with ``base = a/b`` and ``bound = c/d`` in
+    lowest terms (positive), the two are equal exactly when ``a**n == c`` and ``b**n == d``, which
+    is decided from bit lengths without building the power. When they are not equal, ``n*ln(a/b)``
+    and ``ln(c/d)`` are bracketed with directed rounding at a working precision that doubles until
+    the two intervals separate; that terminates because the values differ.
+    """
+    if exponent <= _POWER_EXACT_LIMIT or base <= 0 or bound <= 0:
+        if exponent > _POWER_EXACT_LIMIT:
+            # base <= 0 or bound <= 0 with a long power: a zero base gives 0, a positive base a
+            # positive power, and a nonpositive bound is below any positive power.
+            if base == 0:
+                return (0 > bound) - (0 < bound)
+            if base > 0:
+                return 1
+            raise ValueError("a long power of a negative base is not supported")
+        power = base**exponent
+        return (power > bound) - (power < bound)
+    a, b, c, d = base.numerator, base.denominator, bound.numerator, bound.denominator
+    if _is_nth_power_of(a, exponent, c) and _is_nth_power_of(b, exponent, d):
+        return 0
+    if a == b:  # base == 1
+        return (1 > bound) - (1 < bound)
+
+    def ln_bounds(value: int, precision: int) -> tuple[Fraction, Fraction]:
+        # Decimal.ln is correctly rounded (error under one unit in the last place), so the exact
+        # logarithm lies within one unit either side of the result.
+        if value == 1:
+            return Fraction(0), Fraction(0)
+        with localcontext() as ctx:
+            ctx.prec = precision
+            approx = Decimal(value).ln()
+        unit = Fraction(10) ** (approx.adjusted() - precision + 1)
+        centre = Fraction(approx)
+        return centre - unit, centre + unit
+
+    precision = 60
+    while True:
+        la, ha = ln_bounds(a, precision)
+        lb, hb = ln_bounds(b, precision)
+        lc, hc = ln_bounds(c, precision)
+        ld, hd = ln_bounds(d, precision)
+        low = exponent * (la - hb) - (hc - ld)
+        high = exponent * (ha - lb) - (lc - hd)
+        if low > 0:
+            return 1
+        if high < 0:
+            return -1
+        precision *= 2
+
+
 def _to_exact_fraction(value: Any) -> Optional[Fraction]:
     """Convert a JSON/YAML number to its exact decimal Fraction if recoverable (§4.2)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -3722,18 +3505,22 @@ def _legacy_module_names(doc: Dict[str, Any]) -> Set[str]:
     return names
 
 
+_VERSIONS_FROM_18 = frozenset({"1.8", "1.9"})
+_RUNTIME_VERSIONS = frozenset({"1.3", "1.4", "1.5", "1.6", "1.7", *_VERSIONS_FROM_18})
+
+
 def _lint_runtime_version(doc: Dict[str, Any], issues: List[Issue]) -> None:
     """RFC 0003 T17, §5.2, §11.1."""
     if "tvl_version" not in doc or doc.get("tvl_version") is None:
         issues.append(
             {
                 "code": "runtime_version_required",
-                "message": "Runtime constructs and packs require tvl_version: '1.3' (or '1.4' with RFC 0004 constructs, '1.5' with RFC 0005 constructs, '1.7' with RFC 0011/0012 constructs, '1.8' with RFC 0013 constructs)",
+                "message": "Runtime constructs and packs require tvl_version: '1.3' (or '1.4' with RFC 0004 constructs, '1.5' with RFC 0005 constructs, '1.7' with RFC 0011/0012 constructs, '1.8' with RFC 0013 constructs; '1.9' accepts all of them)",
                 "path": ["tvl_version"],
                 "severity": "error",
             }
         )
-    elif not isinstance(doc.get("tvl_version"), str) or doc.get("tvl_version") not in {"1.3", "1.4", "1.5", "1.7", "1.8"}:
+    elif not isinstance(doc.get("tvl_version"), str) or doc.get("tvl_version") not in _RUNTIME_VERSIONS:
         issues.append(
             {
                 "code": "declared_version_below_constructs",
@@ -3755,13 +3542,13 @@ def _lint_runtime_version(doc: Dict[str, Any], issues: List[Issue]) -> None:
             "message": 'Breach persistence and census aggregates require tvl_version: "1.5"',
             "path": ["tvl_version"], "severity": "error",
         })
-    elif doc.get("tvl_version") in {"1.3", "1.4", "1.5"} and _uses_17_constructs(doc):
+    elif doc.get("tvl_version") in {"1.3", "1.4", "1.5", "1.6"} and _uses_17_constructs(doc):
         issues.append({
             "code": "declared_version_below_constructs",
             "message": 'External and schedule triggers, admit, protects and closure_scope require tvl_version: "1.7" (DRAFT RFC 0011/0012)',
             "path": ["tvl_version"], "severity": "error",
         })
-    elif doc.get("tvl_version") in {"1.3", "1.4", "1.5", "1.7"} and _uses_18_constructs(doc):
+    elif doc.get("tvl_version") in {"1.3", "1.4", "1.5", "1.6", "1.7"} and _uses_18_constructs(doc):
         issues.append({
             "code": "declared_version_below_constructs",
             "message": 'Realizations, blocks_promotion, holdout and example counts, a checker zero_tolerance violation, a promotion aggregate_bound monitor and the latency_ms aggregate metric require tvl_version: "1.8" (RFC 0013)',
@@ -3775,7 +3562,8 @@ def _uses_18_constructs(doc: Dict[str, Any]) -> bool:
 
 
 def _is_18(doc: Dict[str, Any]) -> bool:
-    return isinstance(doc, dict) and doc.get("tvl_version") == "1.8"
+    """True for a document declaring 1.8 or later (1.9 included): everything RFC 0013 keys to 1.8 holds for 1.9."""
+    return isinstance(doc, dict) and doc.get("tvl_version") in _VERSIONS_FROM_18
 
 
 def _uses_17_constructs(doc: Dict[str, Any]) -> bool:
@@ -4688,15 +4476,25 @@ def _predicate_canonical(pred: Optional[Dict[str, Any]]) -> Any:
             pred.get("correlate_by", "unit"),
         )
     if pattern == "protocol":
-        alphabet = tuple(sorted(_selector_canonical(s) for s in (pred.get("alphabet") or []) if isinstance(s, dict)))
+        # Issue #229: selectors may set different fields (tool vs status), so the
+        # canonical tuples mix None and str; sort by repr for a total, stable order.
+        alphabet = tuple(
+            sorted(
+                (_selector_canonical(s) for s in (pred.get("alphabet") or []) if isinstance(s, dict)),
+                key=repr,
+            )
+        )
         states = tuple(sorted(set(pred.get("states") or [])))
         accepting = tuple(sorted(set(pred.get("accepting") or [])))
         rejecting = tuple(sorted(set(pred.get("rejecting") or [])))
         transitions = tuple(
             sorted(
-                (t.get("from"), _selector_canonical(t.get("when") or {}), t.get("to"))
-                for t in (pred.get("transitions") or [])
-                if isinstance(t, dict)
+                (
+                    (t.get("from"), _selector_canonical(t.get("when") or {}), t.get("to"))
+                    for t in (pred.get("transitions") or [])
+                    if isinstance(t, dict)
+                ),
+                key=repr,
             )
         )
         return (
@@ -5566,7 +5364,7 @@ def _lint_monitors(
                 b_theta = tf_frac * theta_frac
                 m_windows = (24 * horizon_val) // w_hours
                 alpha_w = budget_frac / m_windows
-                if tf_frac <= 1 or b_theta >= 1 or (b_theta ** min_samples_val) >= alpha_w:
+                if tf_frac <= 1 or b_theta >= 1 or _power_compare(b_theta, min_samples_val, alpha_w) >= 0:
                     issues.append(
                         {
                             "code": "runtime_burn_out_of_range",
@@ -5591,9 +5389,9 @@ def _lint_monitors(
             met_unreachable = False
             breach_unreachable = False
             if method == "clopper_pearson_rational_v2":
-                met_unreachable = ((1 - theta_frac) ** min_samples_val) > (1 - conf_frac)
+                met_unreachable = _power_compare(1 - theta_frac, min_samples_val, 1 - conf_frac) > 0
                 alpha_w = budget_frac / m_windows
-                breach_unreachable = (theta_frac ** min_samples_val) >= alpha_w
+                breach_unreachable = _power_compare(theta_frac, min_samples_val, alpha_w) >= 0
             else:
                 try:
                     import math
@@ -6301,50 +6099,54 @@ _EXTERNAL_KINDS = {"model_released"}
 _PROVIDER_FAMILIES = ["anthropic", "openai", "google", "meta", "mistral", "amazon"]
 _MODEL_TIERS = ["small", "medium", "large"]
 _CONDITION_ACTIONS = {"notify", "open_next_step", "optimize"}
-_UTC_INSTANT_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+_UTC_INSTANT_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 _CLOSURE_SCOPES = {"any_generation", "since_head_move"}
 
 
 def parse_utc_instant(value: Any) -> Optional[Any]:
-    """Parse a whole-second RFC 3339 UTC instant ("Z" offset); None if malformed."""
-    from datetime import datetime, timezone
-
+    """Parse a whole-second RFC 3339 UTC instant ("Z" offset); None if malformed (read by ``_parse_rfc3339``)."""
     if not isinstance(value, str) or not _UTC_INSTANT_RE.match(value):
         return None
-    try:
-        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
+    return _parse_rfc3339(value)
 
 
 _RFC3339_RE = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$")
+    r"(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-](\d{2}):(\d{2}))", re.ASCII)
 
 
 def _parse_rfc3339(value: Any) -> Optional[Any]:
-    """Parse any RFC 3339 date-time (``Z`` or numeric offset, optional fraction) to an aware UTC datetime.
+    """The one reader of RFC 3339 ``date-time`` text in contract documents (RFC 3339 sections 5.6 and 5.7).
 
-    ``environment.snapshot_id`` is only constrained to ``format: date-time`` by the schema, so
-    ``+00:00`` and fractional seconds are admissible there (unlike schedule anchors, RFC 0011 §2.1).
+    Returns an aware UTC ``datetime``, or None. ASCII digits only, ``T``/``t``, ``Z``/``z`` or a numeric offset (required),
+    optional fraction, real calendar dates. A leap second (second 60) is valid only at 23:59 UTC after the offset is
+    applied, and denotes the instant after 23:59:59 (the following 00:00:00), so it compares correctly. Years 0001 to 9999
+    after the offset is applied are representable.
     """
     from datetime import datetime, timedelta, timezone
 
     if not isinstance(value, str):
         return None
-    m = _RFC3339_RE.match(value)
+    m = _RFC3339_RE.fullmatch(value)
     if m is None:
         return None
     year, month, day, hour, minute, second = (int(m.group(i)) for i in range(1, 7))
-    zone = m.group(8)
+    if not (1 <= month <= 12) or hour > 23 or minute > 59 or second > 60:
+        return None
+    offset = timedelta(0)
+    if m.group(9) is not None:
+        off_h, off_m = int(m.group(9)), int(m.group(10))
+        if off_h > 23 or off_m > 59:
+            return None
+        offset = timedelta(hours=off_h, minutes=off_m) * (1 if m.group(8)[0] == "+" else -1)
+    leap = second == 60
     try:
-        offset = timedelta(0)
-        if zone not in ("Z", "z"):
-            hh, mm = int(zone[1:3]), int(zone[4:6])
-            if hh > 23 or mm > 59:
-                return None
-            offset = timedelta(hours=hh, minutes=mm) * (1 if zone[0] == "+" else -1)
         micro = int((m.group(7) or "0")[:6].ljust(6, "0"))
-        return datetime(year, month, day, hour, minute, second, micro, tzinfo=timezone.utc) - offset
+        instant = datetime(year, month, day, hour, minute, 59 if leap else second, micro, tzinfo=timezone.utc) - offset
+        if leap:
+            if (instant.hour, instant.minute) != (23, 59):
+                return None
+            instant += timedelta(seconds=1)
+        return instant
     except (ValueError, OverflowError):
         return None
 
@@ -6413,7 +6215,7 @@ def _lint_tuning_rule(doc: Dict[str, Any], rule: Dict[str, Any], path: List[Any]
         decl = tvars.get(tvar) if isinstance(tvar, str) else None
         typ = decl.get("type") if isinstance(decl, dict) else None
         if not isinstance(admit, dict) or set(admit) != {"tvar"} or decl is None or not isinstance(typ, str) or \
-                not re.match(r"^enum\[\s*str\s*\]$", typ):
+                not re.match(r"^enum\[\s*str\s*\]\Z", typ):
             err("admit_tvar_type", "admit.tvar must name a tvar of type enum[str]", ["admit", "tvar"])
         if model_event:
             match = trigger.get("match")

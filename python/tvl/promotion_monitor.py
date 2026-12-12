@@ -22,9 +22,11 @@ def evaluate_promotion_monitor(
         from .runtime_aggregate import promotion_aggregate_verdict
 
         return promotion_aggregate_verdict(req, outcome)
-    if not {"n", "k"} <= outcome.keys():
+    if not {"n", "k", "u", "pl"} <= outcome.keys():  # no count is defaulted: an unstated u or pl is not zero
         raise RuntimeClosedError("runtime_report_conservation")
-    counts = {key: outcome.get(key, 0) for key in ("n", "k", "u", "pl")}
+    if req.get("kind") == "zero_tolerance" and type(outcome.get("complete")) is not bool:
+        raise RuntimeClosedError("runtime_report_conservation")
+    counts = {key: outcome[key] for key in ("n", "k", "u", "pl")}
     verdict, reason = "UNKNOWN", "insufficient"
     if any(type(value) is not int or value < 0 for value in counts.values()) or counts["k"] > counts["n"]:
         raise RuntimeClosedError("runtime_report_conservation")

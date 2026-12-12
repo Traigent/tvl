@@ -89,25 +89,27 @@ def test_declared_domain_without_variable_raises_keyerror() -> None:
         ("==", False, lambda v: v == 0),
         ("!=", True, lambda v: v == 0),
         ("!=", False, lambda v: v == 1),
-        ("==", 1, lambda v: v == 1),
-        ("==", 0, lambda v: v == 0),
-        ("==", "yes", lambda v: v == 1),  # truthiness, not parsing
-        ("==", "", lambda v: v == 0),
+        # A number or a string is not a bool (RFC 0015 section 2.10): never equal, always different.
+        ("==", 1, lambda v: False),
+        ("==", 0, lambda v: False),
+        ("==", "yes", lambda v: False),
+        ("==", "", lambda v: False),
+        ("!=", 1, lambda v: True),
+        ("!=", "yes", lambda v: True),
     ],
 )
 def test_bool_truth_table(op: str, value: Any, predicate: Callable[[int], bool]) -> None:
     assert _truth_table(BOOL, Atom("flag", op, value)) == _expected(BOOL, predicate)
 
 
-def test_bool_returns_the_variable_or_its_negation_without_new_vars() -> None:
+def test_bool_domain_keeps_exactly_its_declared_values() -> None:
+    only_true = Domain(path="flag", kind="bool", values=[True])
     model = cp_model.CpModel()
-    var = _create_variable(model, BOOL)
-    same = _atom_literal(model, {"flag": var}, {"flag": BOOL}, Atom("flag", "==", True))
-    neg = _atom_literal(model, {"flag": var}, {"flag": BOOL}, Atom("flag", "!=", True))
-    assert same is var
-    assert neg.Index() == var.Not().Index()
-    assert len(model.Proto().variables) == 1
-    assert len(model.Proto().constraints) == 0
+    var = _create_variable(model, only_true)
+    assert list(model.Proto().variables[0].domain) == [1, 1]
+    lit = _atom_literal(model, {"flag": var}, {"flag": only_true}, Atom("flag", "==", False))
+    model.AddBoolAnd([lit])
+    assert cp_model.CpSolver().Solve(model) == cp_model.INFEASIBLE
 
 
 @pytest.mark.parametrize("op", ["<", "<=", ">", ">=", "~"])

@@ -1,0 +1,44 @@
+case_format: tvl-gate-case/1
+id: P42
+description: a banded objective, paired with unequal sample counts
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    objectives:
+    - name: accuracy
+      direction: maximize
+    - name: length
+      band:
+        target:
+        - 95
+        - 105
+        test: TOST
+        alpha: 0.05
+  incumbent.bundle.yml:
+    objective_values:
+      length:
+        samples:
+        - 100
+        - 101
+        - 99
+        mean: null
+        std: null
+        n: null
+  candidate.bundle.yml:
+    objective_values:
+      length:
+        samples:
+        - 100
+        - 101
+        paired: true
+        mean: null
+        std: null
+        n: null
+expected:
+  exit_code: 2
+  absent:
+  - decision
+  readiness_issues:
+  - code: paired_evidence_invalid
+    path: length

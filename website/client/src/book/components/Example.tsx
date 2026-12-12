@@ -125,7 +125,11 @@ function manifestEntry(file: string, checker?: string, expect?: string): Manifes
 /** The expected result and the command that checks it, from the book manifest. */
 function ResultRow({ entry, file }: { entry: ManifestEntry; file: string }) {
   const print = usePrint();
-  const target = [entry.module, entry.config, entry.incumbent, file].filter((f): f is string => Boolean(f)).map(repoPath).join(" ");
+  const target =
+    entry.checker === "tvl-ci-gate"
+      ? [entry.module, entry.incumbent, file].filter((f): f is string => Boolean(f)).map(repoPath).join(" ") +
+        (entry.config ? ` --config ${repoPath(entry.config)}` : "")
+      : [entry.module, entry.config, entry.incumbent, file].filter((f): f is string => Boolean(f)).map(repoPath).join(" ");
   const pack = entry.pack ? ` --pack ${repoPath(entry.pack)}` : "";
   const cmd =
     entry.checker === "tvl-compose"

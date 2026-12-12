@@ -1,0 +1,22 @@
+case_format: tvl-gate-case/1
+id: P04
+description: a candidate that breaks a structural constraint
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.config.yml:
+    assignments:
+      model: large
+      retries: 3
+  candidate.bundle.yml:
+    evaluation:
+      config_digest: 3d9b06d54c78053459f4419938f2e697960fe5454ebf9476bb0d30c06c6018ce
+expected:
+  exit_code: 2
+  code: invalid_configuration
+  absent:
+  - decision
+  issues:
+  - code: constraint_failed
+    constraint_index: 0
+  only_issues: true

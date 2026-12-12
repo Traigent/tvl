@@ -28,19 +28,19 @@ case "$1" in
         sleep 0.5
 
         if [[ "$file" == *"broken"* ]]; then
-            echo -e "${RED}error${NC}[E1002]: empty domain"
+            echo -e "${RED}error${NC}[empty_domain]: empty domain"
             echo "  --> $file:8:13"
             echo "   |"
             echo " 8 |     domain: []"
             echo "   |             ^^ domain must contain at least one value"
             echo ""
-            echo -e "${RED}error${NC}[E2001]: undeclared TVAR"
+            echo -e "${RED}error${NC}[undeclared_tvar]: undeclared TVAR"
             echo "  --> $file:12:13"
             echo "   |"
             echo "12 |     - expr: 'unknown_var = true'"
             echo "   |              ^^^^^^^^^^^ 'unknown_var' is not declared"
             echo ""
-            echo -e "${YELLOW}warning${NC}[E2007]: float equality"
+            echo -e "${YELLOW}warning${NC}[float_equality]: float equality"
             echo "  --> $file:13:13"
             echo "   |"
             echo "13 |     - expr: 'temp = 0.5'"
@@ -112,8 +112,8 @@ case "$1" in
         echo -e "${CYAN}tvl${NC} ${BOLD}explain${NC} $code"
         echo ""
         case "$code" in
-            E1002)
-                echo -e "${BOLD}E1002: empty_domain${NC}"
+            empty_domain)
+                echo -e "${BOLD}empty_domain${NC}"
                 echo ""
                 echo "The domain of a TVAR must contain at least one value."
                 echo "An empty domain means no valid configurations exist."
@@ -121,13 +121,13 @@ case "$1" in
                 echo -e "${BOLD}Example of error:${NC}"
                 echo "  - name: model"
                 echo "    type: enum[str]"
-                echo "    domain: []  # ← E1002: empty domain"
+                echo "    domain: []  # ← empty_domain: empty domain"
                 echo ""
                 echo -e "${BOLD}Fix:${NC}"
                 echo "  domain: ['gpt-4', 'claude-3']"
                 ;;
-            E2001)
-                echo -e "${BOLD}E2001: undeclared_tvar${NC}"
+            undeclared_tvar)
+                echo -e "${BOLD}undeclared_tvar${NC}"
                 echo ""
                 echo "A constraint references a TVAR that is not declared."
                 echo ""

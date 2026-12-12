@@ -1,0 +1,16 @@
+case_format: tvl-gate-case/1
+id: P62
+description: the configuration declares a module_id that is only whitespace
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.config.yml:
+    module_id: ' '
+expected:
+  exit_code: 2
+  code: invalid_configuration
+  absent:
+  - decision
+  issues:
+  - code: module_mismatch
+    path: module_id

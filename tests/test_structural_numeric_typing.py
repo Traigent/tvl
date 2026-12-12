@@ -29,8 +29,8 @@ def _lint_codes(module):
 @pytest.mark.parametrize(
     "tvars, expr",
     [
-        ([INT_X, FLOAT_Y], "i == f"),
-        ([INT_X], "i == 2.5"),
+        ([INT_X, FLOAT_Y], "i = f"),
+        ([INT_X], "i = 2.5"),
         ([INT_X], "i < 2.5"),
     ],
 )
@@ -41,15 +41,15 @@ def test_ill_typed_numeric_atoms_are_refused(monkeypatch, solver, tvars, expr):
     assert "constraint_type_mismatch" in _lint_codes(module)
     result = check_structural(module)
     assert getattr(result, "undecided", False)
-    assert result.issues[0]["code"] == "structural_ill_typed_atom"
+    assert result.issues[0]["code"] == "constraint_type_mismatch"
 
 
 @pytest.mark.parametrize("solver", ["cpsat", "fallback"])
 def test_well_typed_numeric_atoms_still_decided(monkeypatch, solver):
     if solver == "fallback":
         monkeypatch.setattr(structural_sat, "cp_model", None)
-    assert check_structural(_module([INT_X], "i == 2.0")).ok is True
-    assert check_structural(_module([FLOAT_Y], "f == 1")).ok is True
+    assert check_structural(_module([INT_X], "i = 2.0")).ok is True
+    assert check_structural(_module([FLOAT_Y], "f = 1")).ok is True
 
 
 def _enum(name, typ, values):
@@ -64,21 +64,21 @@ def test_enum_element_types_come_from_the_declaration(monkeypatch, solver):
     assert ok.ok is True
     bad = check_structural(_module([_enum("a", "enum[float]", [1]), _enum("b", "enum[int]", [1])], "a = b"))
     assert getattr(bad, "undecided", False)
-    assert bad.issues[0]["code"] == "structural_ill_typed_atom"
+    assert bad.issues[0]["code"] == "constraint_type_mismatch"
 
 
 @pytest.mark.parametrize("solver", ["cpsat", "fallback"])
-def test_interval_bounds_may_be_fractional_on_an_int_tvar(monkeypatch, solver):
-    # T-Interval (semantics 4.6) types an interval only by a <= b; T-Cmp needs n : elem(int).
+def test_interval_bounds_are_typed_like_comparison_bounds(monkeypatch, solver):
+    # T-Interval (semantics 4.6) types each bound as T-Cmp does (RFC 0015 section 2.7): a
+    # fractional bound on an int TVAR is a type error, a strict integer interval is valid.
     if solver == "fallback":
         monkeypatch.setattr(structural_sat, "cp_model", None)
     int_x = {"name": "x", "type": "int", "domain": {"range": [0, 5]}}
-    sat = check_structural(_module([int_x], "0 <= x <= 2.5"))
+    sat = check_structural(_module([int_x], "0 <= x <= 2"))
     assert sat.ok is True and sat.assignment["x"] in (0, 1, 2)
-    assert check_structural(_module([int_x], "0.5 <= x <= 0.9")).ok is False
-    neg = check_structural(_module([int_x], "not (0.5 <= x <= 4.5) and x != 0"))
-    assert neg.ok is True and neg.assignment == {"x": 5}
-    # A direct comparison still needs an int literal (T-Cmp).
-    direct = check_structural(_module([int_x], "x <= 2.5"))
-    assert getattr(direct, "undecided", False)
-    assert direct.issues[0]["code"] == "structural_ill_typed_atom"
+    strict = check_structural(_module([int_x], "0 < x <= 2"))
+    assert strict.ok is True and strict.assignment["x"] in (1, 2)
+    for expr in ("0 <= x <= 2.5", "0.5 <= x <= 0.9", "x <= 2.5", "3 <= x <= 1"):
+        refused = check_structural(_module([int_x], expr))
+        assert getattr(refused, "undecided", False), expr
+        assert refused.issues[0]["code"] == "constraint_type_mismatch", expr
