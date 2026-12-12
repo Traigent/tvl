@@ -6,7 +6,7 @@ exact rational reference sums: cost grows with n, so use them only for small n o
 """
 from fractions import Fraction
 from functools import lru_cache
-from math import comb
+from math import comb, nextafter, inf
 from typing import List, Tuple
 
 from scipy.special import betainc, betaincc
@@ -82,7 +82,7 @@ def binomial_tails_exact(n: int, p: Fraction, k: int) -> Tuple[Fraction, Fractio
     return upper, lower
 
 
-def binomial_tails(n: int, p: Fraction, k: int) -> Tuple[float, float]:
+def binomial_tails(n: int, p: "Fraction | float", k: int) -> Tuple[float, float]:
     """Return (T^+(n, p, k), T^-(n, p, k)) = (P[X >= k], P[X <= k]) for X ~ Binomial(n, p).
 
     Double-precision values (not exact rationals) from the regularized incomplete beta function,
@@ -104,6 +104,22 @@ def binomial_tails(n: int, p: Fraction, k: int) -> Tuple[float, float]:
     j = k % (n + 1) if k < 0 else k
     lower = 1.0 if j >= n else float(betaincc(j + 1, n - j, prob))
     return upper, lower
+
+
+def binomial_tails_bracketed(n: int, p: Fraction, k: int) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Return ((upper_lo, upper_hi), (lower_lo, lower_hi)) enclosing the exact tails of the rational p.
+
+    float(p) differs from p by at most half a unit in the last place, so the neighbouring
+    doubles p_lo < p <= p_hi (or p_lo <= p < p_hi) bracket p. T^+ is nondecreasing and T^-
+    nonincreasing in p, hence evaluating at p_lo and p_hi brackets the exact tails up to the
+    evaluation error of the incomplete beta function alone. The rounding of p itself, which
+    dominates when p or 1 - p is tiny or n is large, is therefore inside the interval, not
+    ignored. Callers add their own relative allowance for the evaluation error.
+    """
+    centre = float(p)
+    low = binomial_tails(n, max(0.0, nextafter(centre, -inf)), k)
+    high = binomial_tails(n, min(1.0, nextafter(centre, inf)), k)
+    return (low[0], high[0]), (high[1], low[1])
 
 
 def binomial_upper_exact(n: int, p: Fraction, k: int) -> Fraction:

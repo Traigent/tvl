@@ -6,25 +6,41 @@ This module contains no runtime window or unresolved-count decision procedure.
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Any, Callable, Dict, Mapping
+from typing import Any, Callable, Dict, Mapping, Tuple
 
-from .binomial import binomial_lower_exact, binomial_tails, binomial_upper_exact
+from .binomial import binomial_lower_exact, binomial_tails_bracketed, binomial_upper_exact
 from .canonical import RuntimeClosedError, to_fraction
 
-# Relative half-width of the band around a threshold in which the double-precision tail is not trusted.
-TIE_BAND = 1e-9
+# Relative allowance for the evaluation error of the incomplete beta function in double precision.
+# Measured agreement with the exact sums is below 1e-12 relative (tests/test_binomial_betainc.py);
+# 1e-9 leaves three orders of magnitude of margin. It is an assumption about the library, not a proof.
+EVAL_ALLOWANCE = Fraction(1, 10**9)
+# The relative accuracy of the double-precision tail degrades once intermediate terms approach the
+# underflow range (measured: about 1e-12 down to tails of 1e-260, 6e-6 near 1e-270, total loss
+# beyond 1e-280). A threshold below 1e-200 therefore never lets the float decide: the exact
+# rational tail does, which stays cheap because such thresholds need a tail this small.
+TINY_THRESHOLD = Fraction(1, 10**200)
 
 
-def _below(tail: float, threshold: Fraction, exact_tail: Callable[[], Fraction], strict: bool) -> bool:
+def _below(bracket: Tuple[float, float], threshold: Fraction, exact_tail: Callable[[], Fraction], strict: bool) -> bool:
     """Return tail < threshold (strict) or tail <= threshold, as the exact rational comparison would.
 
-    Double precision cannot reproduce exact ties (for example a tail equal to 1/2 against a
-    threshold of 1/2), so when the float tail is within a relative TIE_BAND of the threshold the
-    comparison is decided with the exact rational tail; outside the band the float decides.
+    ``bracket`` = (lo, hi) encloses the exact tail up to EVAL_ALLOWANCE relative error; the
+    enclosure already contains the rounding of the rate (see binomial_tails_bracketed). All
+    comparisons are between exact values of doubles and the exact rational threshold. The float
+    decides only when the whole enclosure lies strictly on one side of the threshold; otherwise
+    (including every tie) the exact rational tail from the rational rate decides.
+
+        hi * (1 + A) < threshold  =>  tail < threshold  (so also tail <= threshold)
+        lo * (1 - A) > threshold  =>  tail > threshold  (so neither holds)
     """
-    reference = float(threshold)
-    if abs(tail - reference) <= TIE_BAND * reference:
-        tail = exact_tail()
+    lo, hi = Fraction(bracket[0]), Fraction(bracket[1])
+    if threshold >= TINY_THRESHOLD:
+        if hi * (1 + EVAL_ALLOWANCE) < threshold:
+            return True
+        if lo * (1 - EVAL_ALLOWANCE) > threshold:
+            return False
+    tail = exact_tail()
     return tail < threshold if strict else tail <= threshold
 
 
@@ -68,7 +84,7 @@ def evaluate_promotion_monitor(
         if not (0 < theta < 1 and 0 < budget < 1 and 0 < confidence < 1):
             raise RuntimeClosedError("runtime_invalid_profile")
         if n >= minimum:
-            upper, lower = binomial_tails(n, theta, k)
+            upper, lower = binomial_tails_bracketed(n, theta, k)
             if k >= 1 and _below(upper, budget, lambda: binomial_upper_exact(n, theta, k), True):
                 verdict, reason = "BREACHED", None
             elif k < n and _below(lower, 1 - confidence, lambda: binomial_lower_exact(n, theta, k), False):
