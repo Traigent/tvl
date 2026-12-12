@@ -51,12 +51,12 @@ tvl validate broken.tvl.yml || true
 
 sleep 2
 echo ""
-echo "# Each error has a code. Let's look up E1002:"
+echo "# Each error has a code. Let's look up empty_domain:"
 sleep 0.5
 echo ""
-echo '$ tvl explain E1002'
+echo '$ tvl explain empty_domain'
 sleep 0.3
 
-tvl explain E1002
+tvl explain empty_domain
 
 sleep 2

@@ -61,18 +61,18 @@ Structural constraints UNSAT.
 - constraints.structural.0
     expression: not (model = "small") or (max_tool_calls <= 2)
       clause: max_tool_calls <= 2
-      clause: not model == 'small'
+      clause: not model = 'small'
 - constraints.structural.1
     expression: not (model = "large") or (max_tool_calls >= 1)
       clause: max_tool_calls >= 1
-      clause: not model == 'large'
+      clause: not model = 'large'
 - constraints.structural.2
     expression: use_retrieval = true
-      clause: use_retrieval == true
+      clause: use_retrieval = true
 - constraints.structural.3
     expression: not (use_retrieval = true) or (temperature <= 0.3)
       clause: temperature <= 0.3
-      clause: not use_retrieval == true
+      clause: not use_retrieval = true
 - constraints.structural.4
     expression: temperature >= 0.5
       clause: temperature >= 0.5

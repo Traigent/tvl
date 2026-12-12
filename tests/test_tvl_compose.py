@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import re
 import time
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -467,6 +467,46 @@ def test_stale_waiver_is_rejected(tmp_path: Path) -> None:
         compose(tmp_path / "stale.overlay.yml")
 
 
+def _derived_waiver_setup(tmp_path: Path, waives: list | None) -> Path:
+    _safety_base(tmp_path / "base.tvl.yml")
+    base = yaml.safe_load((tmp_path / "base.tvl.yml").read_text())
+    base["constraints"]["derived"] = [
+        {"require": "env.context.eval_samples >= 3000"},
+        {"require": "env.context.cost <= 10"},
+    ]
+    _write_yaml(tmp_path / "base.tvl.yml", base)
+    _overlay(
+        tmp_path / "derived.overlay.yml",
+        {"constraints": {"derived": [{"require": "env.context.eval_samples >= 3000"}]}},
+        meta_extra={"waives": waives} if waives is not None else None,
+    )
+    return tmp_path / "derived.overlay.yml"
+
+
+def test_derived_clause_is_waived_by_its_json_mapping(tmp_path: Path) -> None:
+    """docs/reference/language.md, Overlays: a derived clause is waived by its JSON mapping."""
+    path = _derived_waiver_setup(
+        tmp_path, [{"clause": '{"require": "env.context.cost <= 10"}', "reason": "moved to the platform team"}]
+    )
+    composed = compose(path)
+    assert composed["constraints"]["derived"] == [{"require": "env.context.eval_samples >= 3000"}]
+
+
+def test_dropped_derived_clause_message_says_how_to_waive_it(tmp_path: Path) -> None:
+    path = _derived_waiver_setup(tmp_path, None)
+    with pytest.raises(ValueError) as caught:
+        compose(path)
+    message = str(caught.value)
+    assert "_tvl_overlay.waives" in message and "JSON mapping" in message
+    assert "env.context.cost <= 10" in message
+
+
+def test_bare_text_of_a_derived_clause_is_a_stale_waiver(tmp_path: Path) -> None:
+    path = _derived_waiver_setup(tmp_path, [{"clause": "env.context.cost <= 10", "reason": "x"}])
+    with pytest.raises(ValueError, match="does not match any clause"):
+        compose(path)
+
+
 def test_clause_identity_ignores_whitespace(tmp_path: Path) -> None:
     """Reformatting a restated clause must not read as dropping it."""
     _safety_base(tmp_path / "base.tvl.yml")
@@ -874,54 +914,58 @@ def test_equivalent_bands_in_different_forms_are_not_a_widening(tmp_path: Path) 
 # tvl#238: the bound regex backtracked cubically on whitespace-heavy clauses.
 # ---------------------------------------------------------------------------
 
-# The pre-fix pattern, kept only as an oracle for what ordinary clauses parse to.
-_ORACLE_BOUND_RE = re.compile(r"^\s*(?P<lhs>.+?)\s*(?P<op>>=|<=|>|<)\s*(?P<num>-?\d+(?:\.\d+)?)\s*$")
-
-
-def _oracle_as_bound(text: str):
-    m = _ORACLE_BOUND_RE.match(text)
-    if not m:
-        return None
-    return (" ".join(m.group("lhs").split()), m.group("op"), float(m.group("num")))
+def _bound(name: str, op: str, value: Fraction, coefficient: int = 1):
+    return (((Fraction(coefficient), name),), op, value)
 
 
 @pytest.mark.parametrize(
-    "text",
+    "text,expected",
     [
-        "env.context.eval_samples >= 3000",
-        "  env.context.eval_samples>=3000  ",
-        "env.context.timeout_ms <= 30000",
-        "x < -2.5",
-        "x > 0.25",
-        "a   b    c >= 1",
-        "x >> 3",
-        "a < b < 3",
-        "a > b >= 3",
-        "x >= 3 \n",
-        "x >= 3.5.6",
-        "x == 3",
-        "x >= y",
-        ">= 3",
-        " >= 3",
-        "x >=",
-        "",
-        "x <= -0",
+        ("env.context.eval_samples >= 3000", _bound("env.context.eval_samples", ">=", Fraction(3000))),
+        ("  env.context.eval_samples>=3000  ", _bound("env.context.eval_samples", ">=", Fraction(3000))),
+        ("env.context.timeout_ms <= 30000", _bound("env.context.timeout_ms", "<=", Fraction(30000))),
+        ("x < -2.5", _bound("x", "<", Fraction(-5, 2))),
+        ("x > 0.25", _bound("x", ">", Fraction(1, 4))),
+        ("x >= 3 \n", _bound("x", ">=", Fraction(3))),
+        ("x <= -0", _bound("x", "<=", Fraction(0))),
+        ("x <= 1e2", _bound("x", "<=", Fraction(100))),
+        ("x <= 100", _bound("x", "<=", Fraction(100))),
+        ("x + 1 <= 4", _bound("x", "<=", Fraction(3))),
+        ("2*x <= 4", _bound("x", "<=", Fraction(4), coefficient=2)),
+        ("a   b    c >= 1", None),
+        ("x >> 3", None),
+        ("a < b < 3", None),
+        ("a > b >= 3", None),
+        ("x >= 3.5.6", None),
+        ("x == 3", None),
+        ("x >= y", None),
+        (">= 3", None),
+        (" >= 3", None),
+        ("x >=", None),
+        ("", None),
     ],
 )
-def test_as_bound_matches_the_previous_parse(text: str) -> None:
-    """Behaviour preservation: the faster parse returns what the old pattern did."""
-    assert _as_bound(text) == _oracle_as_bound(text)
-    assert _as_bound({"require": text}) == _oracle_as_bound(text)
+def test_as_bound_reads_a_clause_as_the_operational_check_does(text: str, expected) -> None:
+    """The overlay reads a derived clause with the reader of the operational check (RFC 0015 section 2.9)."""
+    assert _as_bound(text) == expected
+    assert _as_bound({"require": text}) == expected
 
 
-def test_as_bound_matches_the_previous_parse_on_random_short_clauses() -> None:
+def test_as_bound_agrees_with_the_operational_reader_on_random_short_clauses() -> None:
     import random
 
+    from tvl.operational import _parse_derived_expression
+
     rng = random.Random(238)
-    alphabet = "ab <>=-.01 \t\n"
+    alphabet = "ab <>=-.01e+* \t\n"
     for _ in range(20000):
         text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
-        assert _as_bound(text) == _oracle_as_bound(text), repr(text)
+        terms, op, value, _legacy = _parse_derived_expression(text)
+        bound = _as_bound(text)
+        if bound is None:
+            assert terms is None or op not in {">=", ">", "<=", "<"}, repr(text)
+        else:
+            assert bound[1:] == (op, value) and sorted(bound[0]) == sorted(terms), repr(text)
 
 
 @pytest.mark.parametrize(

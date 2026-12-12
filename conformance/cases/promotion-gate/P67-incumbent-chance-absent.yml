@@ -1,0 +1,20 @@
+case_format: tvl-gate-case/1
+id: P67
+description: the duty to supply chance counts is the candidate's; an incumbent bundle without them is accepted
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    promotion_policy:
+      chance_constraints:
+      - name: harm_rate
+        threshold: 0.05
+        confidence: 0.95
+  candidate.bundle.yml:
+    chance_outcomes:
+      harm_rate:
+        violations: 0
+        trials: 500
+expected:
+  exit_code: 0
+  decision: Promote

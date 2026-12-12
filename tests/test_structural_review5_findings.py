@@ -24,7 +24,7 @@ sys.path.insert(0, str(PYTHON_DIR))
 from tvl import structural_sat  # noqa: E402
 from tvl.model import _resolve_range_values, extract_domains  # noqa: E402
 from tvl.structural_sat import build_structural_model, check_structural  # noqa: E402
-from tvl.yaml_safe import safe_load  # noqa: E402
+from tvl.yaml_safe import YAMLLimitError, safe_load  # noqa: E402
 
 HAVE_CPSAT = structural_sat.cp_model is not None
 
@@ -86,7 +86,7 @@ tvars:
       range: [0.100000000000000001, 0.100000000000000001]
       resolution: 1.0e-18
 constraints:
-  structural: [{expr: "x == %s"}]
+  structural: [{expr: "x = %s"}]
 """
 
 
@@ -143,7 +143,7 @@ tvars:
         - {range: [0.0000000000001, 0.0000000000001], resolution: 0.1}
         - {set: [1]}
 constraints:
-  structural: [{expr: "t == %s"}]
+  structural: [{expr: "t = %s"}]
 """
 
 
@@ -181,7 +181,7 @@ tvars:
         - {set: [1]}
 constraints:
   structural:
-    - expr: "t == (0.100000000000000001, 1)"
+    - expr: "t = (0.100000000000000001, 1)"
 """
 
 
@@ -328,35 +328,40 @@ tvars:
     type: float
     domain: {range: [0.0, 1.0], resolution: %s}
 constraints:
-  structural: [{expr: "x == 0.0005"}]
+  structural: [{expr: "x = 0.0005"}]
 """
 
 
-def test_subnormal_resolution_does_not_raise_overflow(solver):
-    result = _check(_TINY % "1.0e-309")
+def test_tiny_resolution_does_not_raise_overflow(solver):
+    result = _check(_TINY % "1.0e-300")
     if solver == "cpsat":
         assert _codes(result) == [structural_sat.ENCODING_OVERFLOW_CODE]
     else:
         assert result.ok and result.exact_assignment == {"x": "0.0005"}
 
 
-def test_underflowed_resolution_is_not_replaced_by_the_default_step(solver):
-    # 1e-400 rounds to binary64 0.0; its exact value is positive, so 0.0005 IS on the grid.
-    # The default 0.001 step would wrongly report UNSAT.
-    result = _check(_TINY % "1.0e-400")
-    assert not _decided_unsat(result), (result, _codes(result))
+@pytest.mark.parametrize("exponent", ["1.0e-309", "1.0e-400"])
+def test_resolution_beyond_the_exponent_limit_is_refused_not_replaced_by_the_default_step(exponent):
+    # RFC 0015 section 2.7: a number read exactly has |exponent| <= 308, wherever it is read. A tiny
+    # resolution beyond it is refused at load; it is never replaced by the default 0.001 step.
+    with pytest.raises(YAMLLimitError):
+        _load(_TINY % exponent)
 
 
 def test_precision_is_computed_exactly():
-    domain = extract_domains(_load(_TINY % "1.0e-309")["tvars"])["x"]
-    assert domain.step == Fraction(1, 10**309)
-    assert domain.precision == 10**309
+    domain = extract_domains(_load(_TINY % "1.0e-300")["tvars"])["x"]
+    assert domain.step == Fraction(1, 10**300)
+    assert domain.precision == 10**300
 
 
 # _ExactFloat replacement --------------------------------------------------------------------
 def test_tuple_literal_components_are_not_floats_when_binary64_cannot_hold_them():
-    value = structural_sat._parse_tuple_literal("(0.100000000000000001, 0.5, 1)")
+    value = structural_sat._convert_literal_value(
+        "TUPLE_VAL", (("NUMBER", "0.100000000000000001"), ("NUMBER", "0.5"), ("NUMBER", "1"))
+    )
     assert not isinstance(value[0], float)
     assert value[0] == Fraction("0.100000000000000001")
     assert repr(value[0]) == "0.100000000000000001"
-    assert type(value[1]) is float and type(value[2]) is int
+    # Every number is an exact rational from its text: an int when integral, else an ExactNumber, never a float.
+    assert value[1] == Fraction(1, 2) and not isinstance(value[1], float) and repr(value[1]) == "0.5"
+    assert type(value[2]) is int

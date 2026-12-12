@@ -131,13 +131,14 @@ anything. The main rules (full list in the [language reference](../../../docs/re
 
 | Override Type | Allowed | Not Allowed |
 |--------------|---------|-------------|
-| Enum domain | Remove values | Add new values |
+| Enum domain (a list or a `set:` mapping) | Remove values | Add new values |
 | Numeric range | Narrow bounds | Widen bounds |
 | Budget (`exploration.budgets`) | Decrease | Increase beyond base |
 | TVARs | Keep (domains may narrow as above) | Add new TVARs |
 | Objectives | Keep | Drop, flip direction, widen a band |
 | Chance constraints | Lower `threshold`, raise `confidence` | Drop, or loosen either value |
-| Structural / derived clauses | Keep, or replace with a strictly tighter bound | Drop, unless explicitly waived |
+| Structural clauses | Keep | Drop, unless explicitly waived |
+| Derived clauses | Keep, or replace with a strictly tighter bound | Drop, unless explicitly waived |
 
 !!! info "Current Validation Scope"
     Some changes are not checked and need review by hand: domain-shape and resolution changes,

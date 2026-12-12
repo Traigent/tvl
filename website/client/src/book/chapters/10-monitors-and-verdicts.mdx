@@ -79,28 +79,29 @@ What an UNKNOWN tells you, and what you can change (three more, for late decisio
 
 <h2 id="ch10-promotion">Promotion evidence, production evidence</h2>
 
-A promotion monitor judges the candidate once, on the evaluation set. The evaluation harness writes its counts into the candidate's bundle under `monitor_outcomes`: `n` resolved units, `k` of them violating, and optionally `u` unresolved, `pl` unplaceable (start time unknown) and `complete`. Only the harness knows whether it ran the whole set, so zero tolerance needs `complete: true`; TVL never infers it (<Ref to="rfc-0003" section="section 11.4.2">RFC 0003</Ref>). Promotion and production verdicts are about separate populations: a promotion MET says nothing about next week, and a production BREACHED does not undo a promotion.
+A promotion monitor judges the candidate once, on the evaluation set. The evaluation harness writes its counts into the candidate's bundle under `monitor_outcomes`: `n` resolved units, `k` of them violating, `u` unresolved and `pl` unplaceable (start time unknown). All four are stated, as whole numbers: a count that is not stated is never read as zero. A zero-tolerance monitor also states `complete`. Only the harness knows whether it ran the whole set, so zero tolerance needs `complete: true` to be MET; TVL never infers it, and a bundle that omits `complete` for a zero-tolerance monitor is not promotion-ready (`missing_monitor_counts`) (<Ref to="rfc-0003" section="section 11.4.2">RFC 0003</Ref>). Promotion and production verdicts are about separate populations: a promotion MET says nothing about next week, and a production BREACHED does not undo a promotion.
 
 The gate joins promotion monitors with chapter 6's decision: BREACHED becomes Reject, UNKNOWN becomes NoDecision, MET passes, and any Reject wins (<Ref to="semantics" section="section 12.7">formal semantics</Ref>). Without promotion monitors it gates exactly as before. The public release gate does not interpret unresolved or unplaceable units, so it decides a monitor only when there are none; otherwise it returns UNKNOWN(`engine_required`), a NoDecision, even if a violation was counted.
 
 Today's gate cannot promote version 9, which requires calibration (chapter 7), so `ch10/gate-demo.tvl.yml` attaches its two promotion monitors to version 5. The candidate is chapter 6's slo-pass bundle plus the harness's counts:
 
-<Example file="ch10/candidate-140.synthetic.measure.yml" checker="tvl-ci-gate" title="Counts for the promotion monitors (SYNTHETIC)" lines="52-54" />
+<Example file="ch10/candidate-140.synthetic.measure.yml" checker="tvl-ci-gate" title="Counts for the promotion monitors (SYNTHETIC)" lines="51-53" />
 
-<Predict question={<p>Remove <code>complete: true</code> from the refund counts: 140 clean tickets. What does the gate decide?</p>}>
-<p>NoDecision. Without the harness's attestation the zero-tolerance monitor is UNKNOWN(<code>incomplete</code>): clean counts alone never show that nothing was missed.</p>
+<Predict question={<p>Set <code>complete: false</code> in the refund counts: 140 clean tickets. What does the gate decide?</p>}>
+<p>NoDecision. Without the harness's attestation the zero-tolerance monitor is UNKNOWN(<code>incomplete</code>): clean counts alone never show that nothing was missed. If <code>complete</code> is left out altogether, the gate refuses the bundle as not promotion-ready and gives no decision.</p>
 </Predict>
 
 Real runs of `tvl-ci-gate`, changing only `refund_approval_gate`'s counts in a copy of the bundle:
 
 | `refund_approval_gate` counts | Monitor verdict | Decision, exit |
 |---|---|---|
-| `n: 140, k: 0, complete: true` | MET | Promote, 0 |
-| `n: 140, k: 0` | UNKNOWN(incomplete) | NoDecision, 2 |
-| `n: 0, k: 0, complete: true` | UNKNOWN(insufficient) | NoDecision, 2 |
-| `n: 140, k: 1, complete: true` | BREACHED | Reject, 2 |
-| `n: 138, k: 0, u: 2, complete: true` | UNKNOWN(engine_required) | NoDecision, 2 |
-| `n: 138, k: 1, u: 2, complete: true` | UNKNOWN(engine_required) | NoDecision, 2 |
+| `n: 140, k: 0, u: 0, pl: 0, complete: true` | MET | Promote, 0 |
+| `n: 140, k: 0, u: 0, pl: 0, complete: false` | UNKNOWN(incomplete) | NoDecision, 2 |
+| `n: 140, k: 0, u: 0, pl: 0` (no `complete`) | none: not promotion-ready | no decision, 2 |
+| `n: 0, k: 0, u: 0, pl: 0, complete: true` | UNKNOWN(insufficient) | NoDecision, 2 |
+| `n: 140, k: 1, u: 0, pl: 0, complete: true` | BREACHED | Reject, 2 |
+| `n: 138, k: 0, u: 2, pl: 0, complete: true` | UNKNOWN(engine_required) | NoDecision, 2 |
+| `n: 138, k: 1, u: 2, pl: 0, complete: true` | UNKNOWN(engine_required) | NoDecision, 2 |
 
 As in chapter 6, the gate exits 0 only for Promote. Reject and every NoDecision, including each one an UNKNOWN causes, exit 2, so a CI step that continues only on 0 never promotes on doubt. Read `decision` from `--json` to tell them apart.
 
@@ -117,7 +118,8 @@ Chapter 6's 50-ticket candidate (`ch10/candidate-50.synthetic.measure.yml`) show
 ```bash
 tvl-ci-gate spec/examples/book/ch10/gate-demo.tvl.yml \
   book/support-bot/bundles/slo-pass/seed-0/incumbent.synthetic.measure.yml \
-  spec/examples/book/ch10/candidate-140.synthetic.measure.yml
+  spec/examples/book/ch10/candidate-140.synthetic.measure.yml \
+  --config book/support-bot/configs/promote-candidate.yml
 ```
 
 The first two lines it prints:
@@ -127,14 +129,14 @@ Decision: Promote
 Reason: All non-inferiority tests pass; at least one objective is superior
 ```
 
-The exit status is 0. Then copy the bundle, delete `complete: true`, and run the gate on the copy: NoDecision, exit 2.
+The exit status is 0. Then copy the bundle, change `complete: true` to `complete: false`, and run the gate on the copy: NoDecision, exit 2.
 
 </TryIt>
 
 <KeyTakeaways>
   <ul>
     <li>Exact-rational rate verdicts carry stated error bounds under a stated model. Zero-tolerance verdicts carry coverage and violation claims. UNKNOWN explains why neither applicable claim was established.</li>
-    <li>No evidence is never MET. Zero-tolerance promotion needs `complete: true`.</li>
+    <li>No evidence is never MET. Zero-tolerance promotion needs `complete: true`, and every count outcome states `n`, `k`, `u` and `pl`.</li>
     <li>The release gate decides promotion monitors only without unresolved or unplaceable units; otherwise UNKNOWN(engine_required), a NoDecision. Any Reject wins.</li>
   </ul>
 </KeyTakeaways>

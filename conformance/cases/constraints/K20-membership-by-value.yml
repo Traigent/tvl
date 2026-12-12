@@ -1,0 +1,26 @@
+id: K20
+description: "domain membership is by exact value and type family, not by Python class: 1.0 is a member of an int range, an int set and a tuple component; true is no number; 1.5 is no int"
+rfc: "RFC 0015 section 2.10"
+tvars:
+  - {name: a, type: int, domain: {range: [1, 1]}}
+  - {name: b, type: "enum[int]", domain: {set: [1, 2]}}
+  - {name: c, type: "tuple[int,float]", domain: {components: [[1], [0.5]]}}
+  - {name: d, type: int, domain: {range: [0, 6], resolution: 2}}
+structural:
+  - "a = 1"
+  - "b in {1, 2}"
+  - "c = (1, 0.5)"
+  - "d >= 2"
+expect:
+  structural: {exit: 0, status: passed}
+  validate: {error_codes: []}
+  configs:
+    - {assignments: {a: 1, b: 1, c: [1, 0.5], d: 2}, ok: true}
+    - {assignments: {a: 1.0, b: 1.0, c: [1.0, 0.5], d: 2.0}, ok: true}
+    - {assignments: {a: 1, b: 2.0, c: [1, 0.5], d: 4}, ok: true}
+    - {assignments: {a: 1.5, b: 1, c: [1, 0.5], d: 2}, ok: false, codes: [constraint_failed, domain_violation]}
+    - {assignments: {a: true, b: 1, c: [1, 0.5], d: 2}, ok: false, codes: [constraint_failed, domain_violation]}
+    - {assignments: {a: "1", b: 1, c: [1, 0.5], d: 2}, ok: false, codes: [constraint_failed, domain_violation]}
+    - {assignments: {a: 1, b: 1, c: [true, 0.5], d: 2}, ok: false, codes: [constraint_failed, domain_violation]}
+    - {assignments: {a: 1, b: 1, c: [1.5, 0.5], d: 2}, ok: false, codes: [constraint_failed, domain_violation]}
+    - {assignments: {a: 1, b: 1, c: [1, 0.5], d: 3}, ok: false, codes: [domain_violation]}

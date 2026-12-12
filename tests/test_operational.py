@@ -152,18 +152,17 @@ class OperationalTests(unittest.TestCase):
                     codes = [issue["code"] for issue in result.issues]
                     self.assertEqual(codes, ["non_numeric_derived_symbol"])
 
-    def test_operational_overflowing_sum_is_non_numeric(self) -> None:
-        # Issue #245: finite terms whose weighted sum overflows to inf - inf = NaN.
-        for op in ("<=", ">=", "<", ">"):
+    def test_operational_sum_of_large_values_is_exact_never_overflows(self) -> None:
+        # Derived constraints are exact rationals (RFC 0015 section 2.7): 2e308 - 2e308 is exactly 0,
+        # where binary64 gave inf - inf = NaN.
+        for op, expected in (("<=", []), (">=", ["derived_constraint_violation"]), ("<", []), (">", ["derived_constraint_violation"])):
             with self.subTest(op=op):
                 doc = _base_module()
                 doc["environment"]["context"] = {"a": 1e308, "b": 1e308}
                 doc.setdefault("constraints", {})["derived"] = [
                     {"require": f"2 * env.context.a - 2 * env.context.b {op} 5"},
                 ]
-                result = check_operational(doc)
-                self.assertFalse(result.ok)
-                self.assertEqual([i["code"] for i in result.issues], ["non_numeric_derived_symbol"])
+                self.assertEqual([i["code"] for i in check_operational(doc).issues], expected)
 
     def test_infinite_literal_coefficient_is_blamed_on_the_literal_not_the_symbol(self) -> None:
         # The infinite coefficient is the literal 1e400; the finite symbol x is not the cause, for
@@ -352,7 +351,7 @@ class OperationalTests(unittest.TestCase):
             proc.stdout,
         )
 
-    def test_derived_literal_beyond_float_range_message_names_the_float_range(self) -> None:
+    def test_derived_literal_beyond_the_limits_names_the_limits(self) -> None:
         # The expression is already of the form symbol OP value; the literal is the problem, so say that.
         for expression in (f"env.context.x <= {10**400}", f"env.context.x >= -{10**400}"):
             with self.subTest(expression=expression[-12:]):
@@ -363,7 +362,7 @@ class OperationalTests(unittest.TestCase):
                 self.assertEqual(len(issues), 1)
                 self.assertEqual(
                     issues[0]["message"],
-                    f"Derived constraint '{expression}' has a numeric literal beyond the float range",
+                    "A derived constraint has a numeric literal outside the exact limits (RFC 0015 section 2.7)",
                 )
 
     def test_derived_other_unsupported_expressions_keep_the_form_message(self) -> None:
@@ -396,13 +395,13 @@ class OperationalTests(unittest.TestCase):
                 self.assertEqual(len(issues), 1)
                 self.assertIn("must be of the form symbol OP value", issues[0]["message"])
 
-    def test_derived_supported_form_with_huge_right_hand_literal_names_the_float_range(self) -> None:
+    def test_derived_supported_form_with_huge_right_hand_literal_names_the_limits(self) -> None:
         big = 10**400
         for expression in (
             f"env.context.x <= {big}",
-            f"env.context.x * 2 <= {big}",
+            f"2 * env.context.x <= {big}",
             f"env.context.x >= -{big}",
-            f"env.context.x == {big}",
+            f"env.context.x = {big}",
         ):
             with self.subTest(expression=expression[:24]):
                 doc = _base_module()
@@ -412,7 +411,7 @@ class OperationalTests(unittest.TestCase):
                 self.assertEqual(len(issues), 1)
                 self.assertEqual(
                     issues[0]["message"],
-                    f"Derived constraint '{expression}' has a numeric literal beyond the float range",
+                    "A derived constraint has a numeric literal outside the exact limits (RFC 0015 section 2.7)",
                 )
 
     def test_derived_long_chain_with_huge_literal_never_raises(self) -> None:
@@ -484,12 +483,12 @@ class OperationalTests(unittest.TestCase):
             f"env.context.x <= {big}",
             f"env.context.x < {big}",
             f"env.context.x > -{big}",
-            f"env.context.x * 2 <= {big}",
+            f"2 * env.context.x <= {big}",
             f"2 * env.context.x <= {big}",
             f"env.context.x + env.context.y <= {big}",
-            f"-env.context.x <= {big}",
+            f"-1 * env.context.x <= {big}",
             f"env.context.x <= -{big}",
-            f"env.context.x == {big}",
+            f"env.context.x = {big}",
             f"env.context.x = {big}",
         ):
             with self.subTest(expression=expression[:30]):
@@ -500,7 +499,7 @@ class OperationalTests(unittest.TestCase):
                 self.assertEqual([i["code"] for i in issues], ["unsupported_derived_expression"])
                 self.assertEqual(
                     issues[0]["message"],
-                    f"Derived constraint '{expression}' has a numeric literal beyond the float range",
+                    "A derived constraint has a numeric literal outside the exact limits (RFC 0015 section 2.7)",
                 )
 
     def test_derived_unary_minus_chain_too_deep_for_the_parser_is_a_coded_issue(self) -> None:

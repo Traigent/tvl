@@ -39,7 +39,9 @@ def main(argv: list[str] | None = None) -> None:
     import sys
 
     import yaml
+    from tvl.errors import SchemaError
     from tvl.loader import is_pack_document
+    from tvl.versions import check_declared_version
     from tvl.yaml_safe import safe_load
 
     parser = _build_parser()
@@ -53,6 +55,13 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Error: {message}", file=sys.stderr)
         if args.dry_run:
             print(json.dumps({"ok": False, "error": message}, indent=2))
+        raise SystemExit(2) from None
+    try:
+        check_declared_version(raw_doc)  # an unknown version is the first finding, before any construct is refused
+    except SchemaError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        if args.dry_run:
+            print(json.dumps({"ok": False, "code": "unknown_tvl_version", "error": str(exc)}, indent=2))
         raise SystemExit(2) from None
     if isinstance(raw_doc, dict):
         refuse_construct: str | None = None

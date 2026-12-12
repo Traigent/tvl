@@ -47,23 +47,26 @@ def test_unresolved_promotion_is_explicitly_deferred(kind, k):
 
 def test_zero_tolerance_requires_explicit_completeness_to_pass():
     _, requirement, monitor = promotion_module("zero_tolerance")
-    for outcome in ({"n": 100, "k": 0}, {"n": 100, "k": 0, "complete": False}):
-        assert evaluate_promotion_monitor(requirement, monitor, outcome)["mapped_decision"] == "NoDecision"
-    assert evaluate_promotion_monitor(requirement, monitor, {"n": 100, "k": 0, "complete": True})["verdict"] == "MET"
+    outcome = {"n": 100, "k": 0, "u": 0, "pl": 0, "complete": False}
+    assert evaluate_promotion_monitor(requirement, monitor, outcome)["mapped_decision"] == "NoDecision"
+    # An unstated `complete` is not false: the outcome is refused (RFC 0015 2.4).
+    with pytest.raises(RuntimeClosedError):
+        evaluate_promotion_monitor(requirement, monitor, {"n": 100, "k": 0, "u": 0, "pl": 0})
+    assert evaluate_promotion_monitor(requirement, monitor, {"n": 100, "k": 0, "u": 0, "pl": 0, "complete": True})["verdict"] == "MET"
 
 
 def test_zero_tolerance_evaluation_requires_complete_evidence_even_for_positive_counts():
     _, requirement, monitor = promotion_module("zero_tolerance")
-    result = evaluate_promotion_monitor(requirement, monitor, {"n": 100, "k": 1})
+    result = evaluate_promotion_monitor(requirement, monitor, {"n": 100, "k": 1, "u": 0, "pl": 0, "complete": False})
     assert (result["mapped_decision"], result["reason"]) == ("NoDecision", "incomplete")
-    assert evaluate_promotion_monitor(requirement, monitor, {"n": 100, "k": 1, "complete": True})["verdict"] == "BREACHED"
+    assert evaluate_promotion_monitor(requirement, monitor, {"n": 100, "k": 1, "u": 0, "pl": 0, "complete": True})["verdict"] == "BREACHED"
 
 
 def test_exact_equality_is_not_a_breach():
     result = evaluate_promotion_monitor(
         {"kind": "rate_bound", "max_rate": "0.1"},
         {"decision": {"confidence": "0.95", "false_alarm_budget": "0.001"}},
-        {"n": 3, "k": 3},
+        {"n": 3, "k": 3, "u": 0, "pl": 0},
     )
     assert (result["verdict"], result["reason"]) == ("UNKNOWN", "inconclusive")
 
@@ -76,12 +79,15 @@ def test_missing_violation_count_cannot_become_zero():
 
 def test_measurement_and_release_gate_share_the_public_boundary():
     module, _, monitor = promotion_module()
-    outcomes = {m["name"]: {"n": 500, "k": 0, "complete": True} for m in module["monitors"]}
+    outcomes = {
+        m["name"]: {"n": 500, "k": 0, "u": 0, "pl": 0, "complete": True}
+        for m in module["monitors"] if m.get("phase") == "promotion"
+    }
     outcomes[monitor["name"]]["u"] = 1
     candidate = {"objective_values": {obj["name"]: {"samples": [1, 2, 3]} for obj in module["objectives"]},
                  "monitor_outcomes": outcomes}
     incumbent = {"objective_values": {obj["name"]: {"samples": [0, 1, 2]} for obj in module["objectives"]}}
-    normalized, _ = normalize_measurement_bundle(candidate)
+    normalized = normalize_measurement_bundle(candidate)
     assert normalized["monitor_outcomes"][monitor["name"]]["u"] == 1
     report = validate_measurement(module, {"tvar_assignments": {}}, candidate)
     assert report["monitors"][monitor["name"]]["reason"] == "engine_required"

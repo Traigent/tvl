@@ -1,0 +1,45 @@
+case_format: tvl-gate-case/1
+id: P33
+description: 'paired: true with 10 samples on each arm, the candidate clearly better'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  incumbent.bundle.yml:
+    objective_values:
+      accuracy:
+        samples:
+        - 0.78
+        - 0.8
+        - 0.79
+        - 0.81
+        - 0.8
+        - 0.79
+        - 0.82
+        - 0.8
+        - 0.81
+        - 0.79
+        mean: null
+        std: null
+        n: null
+  candidate.bundle.yml:
+    objective_values:
+      accuracy:
+        samples:
+        - 0.9
+        - 0.91
+        - 0.89
+        - 0.92
+        - 0.9
+        - 0.91
+        - 0.93
+        - 0.9
+        - 0.89
+        - 0.92
+        paired: true
+        mean: null
+        std: null
+        n: null
+expected:
+  exit_code: 0
+  decision: Promote
+  test_type: paired

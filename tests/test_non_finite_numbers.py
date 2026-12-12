@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
+from tests.gate_inputs import schema_error
 import yaml
 from tvl.lints import lint_module
 from tvl.measurement import validate_measurement
@@ -112,17 +114,18 @@ def test_measurement_band_control():
 
 @pytest.mark.parametrize("bad", NON_FINITE, ids=IDS)
 def test_measurement_rejects_non_finite_observed(bad):
-    report = _measure(_banded([100, 900]), bad)
-    assert not report["ok"]
-    assert {"routing_latency_ms"} == {i["objective"] for i in report["operational"]}
+    with schema_error() as caught:
+        _measure(_banded([100, 900]), bad)
+    assert "routing_latency_ms" in str(caught.value)
 
 
 @pytest.mark.parametrize("bad", NON_FINITE, ids=IDS)
 def test_measurement_rejects_non_finite_samples(bad):
     meas = copy.deepcopy(MEASUREMENT)
     meas["objective_values"]["routing_latency_ms"] = {"samples": [700, bad, 800]}
-    report = validate_measurement(_banded([100, 900]), CONFIG, meas)
-    assert not report["ok"]
+    with schema_error() as caught:
+        validate_measurement(_banded([100, 900]), CONFIG, meas)
+    assert "routing_latency_ms" in str(caught.value)
 
 
 @pytest.mark.parametrize(

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import copy
 from tvl.canonical import RuntimeClosedError, canonical_json_digest
-from tvl.diagnostics import closed_lint_issue, closed_schema_issues, runtime_syntax_issues
-from tvl.lints import _CUSTOMER_CHECKER_RE, _RUNTIME_IDENT_RE, _rule_source_monitor, _uses_17_constructs, lint_module, lint_pack
-from tvl.runtime_compose import compose_runtime_documents
+from tvl.lints import _CUSTOMER_CHECKER_RE, _RUNTIME_IDENT_RE, _rule_source_monitor, _uses_17_constructs
+from tvl.runtime_compose import check_runtime_inputs, compose_runtime_documents, require_known_version
 from tvl.runtime_projection import has_projected_15_construct, has_projected_reactive_construct, project_runtime_declarations, validate_projected_contract
-from tvl.schema import pack_validator, runtime_local_validator, validator as module_validator
+from tvl.schema import runtime_local_validator
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 
@@ -35,6 +34,29 @@ def _check_deploy_gates(doc: Mapping[str, Any]) -> None:
                 raise RuntimeClosedError("response_deploy_without_promotion_monitor", path=path)
 
 
+def _require_json_value(value: Any, depth: int = 0) -> None:
+    """Refuse a token map that holds a value JSON cannot carry.
+
+    A YAML token map may hold a date, a set, binary data or a mapping key that is not a
+    string. The compiler digests the map as canonical JSON, which cannot encode these, so
+    the map is refused here as a coded document error rather than failing later."""
+    if depth > 200:
+        raise RuntimeClosedError("runtime_unresolved_alias", path=["tokens"], message="Token map is nested too deeply")
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _require_json_value(item, depth + 1)
+        return
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise RuntimeClosedError("runtime_unresolved_alias", path=["tokens"], message="Token map keys must be strings")
+            _require_json_value(item, depth + 1)
+        return
+    raise RuntimeClosedError("runtime_unresolved_alias", path=["tokens"], message="Token map holds a value JSON cannot carry")
+
+
 def compile_runtime_document(
     doc: Mapping[str, Any],
     *,
@@ -44,6 +66,9 @@ def compile_runtime_document(
     toolchain_version: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]]]:
     """Compile declarations to closed exchange artifacts; evaluation requires an external engine."""
+    # The first check of the compiler (RFC 0015 section 2.9): nothing reads a construct of a document whose declared
+    # language version is not a known one.
+    require_known_version(doc, *(packs or []))
     if toolchain_version is None:
         # The stamp is the installed package version, so a release cannot forget to bump it.
         from tvl import __version__ as toolchain_version
@@ -97,79 +122,37 @@ def compile_runtime_document(
     elif has_customer_checker:
         checker_reg_map = {}
 
-    # Step 1: Schema and lints
-    v = pack_validator() if is_pack else module_validator()
-    syntax_issues = runtime_syntax_issues(doc)
-    if syntax_issues:
-        issue = syntax_issues[0]
-        raise RuntimeClosedError(issue["code"], path=issue["path"], message=issue["message"])
-    s_errs = sorted(v.iter_errors(dict(doc)), key=lambda e: list(e.path))
-    if s_errs:
-        issue = closed_schema_issues(s_errs)[0]
-        raise RuntimeClosedError("schema_error", path=issue["path"], message=issue["message"])
-
-    issues = (
-        lint_pack(dict(doc), checker_registry=checker_reg_map)
-        if is_pack
-        else lint_module(dict(doc), checker_registry=checker_reg_map)
-    )
-    err_issues = [i for i in issues if i.get("severity") == "error"]
-    if err_issues:
-        issue = closed_lint_issue(err_issues[0])
-        raise RuntimeClosedError(str(issue["code"]), path=issue["path"], message=issue["message"])
+    # Step 1: the packs first, then the floor records rebuilt from them, then the module (RFC 0015 section 2.5)
+    records, issues = check_runtime_inputs(doc, list(packs or []), checker_registry=checker_reg_map)
 
     # Step 2: Compose with each --pack (recording packs_checked; contract keeps module's own monitors per §16.3 item 10)
     working_doc = copy.deepcopy(dict(doc))
     # The module's own requirements stay in its contract even when no monitor names them
     # (RFC 0003 §11.5: compiled arrays are normalized source declarations).
+    # A floor-only monitor carried in the input vouched for by a pack is the pack's contract, not the module's; so is a
+    # requirement that only such monitors name.
+    carried_floors = {r["monitor"] for r in records if r["match"] == "floor_only"}
+    carried_floor_reqs = {
+        m.get("requirement") for m in doc.get("monitors") or [] if isinstance(m, Mapping) and m.get("name") in carried_floors
+    } - {
+        m.get("requirement") for m in doc.get("monitors") or [] if isinstance(m, Mapping) and m.get("name") not in carried_floors
+    }
     module_req_names = {
         r.get("name") for r in doc.get("requirements") or [] if isinstance(r, Mapping)
-    }
+    } - carried_floor_reqs
     packs_checked: List[Dict[str, str]] = []
     if packs:
         if not isinstance(token_map_doc, Mapping) or token_map_doc.get("format") != "tvl-token-map/1":
             raise RuntimeClosedError("runtime_unresolved_alias", path=["tokens"], message="Expected tvl-token-map/1 with tokens entries")
+        _require_json_value(token_map_doc)
+        # Each pack composes against the result so far, floor-only monitors included, exactly as tvl-compose does
+        # (RFC 0015 §2.8). Only the final result is filtered down to the module's own contract.
+        accumulated: Mapping[str, Any] = working_doc
+        provenance: List[Dict[str, Any]] = records
         for p_doc in packs:
-            # Validate pack first
-            pv_errs = list(pack_validator().iter_errors(dict(p_doc)))
-            if pv_errs:
-                issue = closed_schema_issues(pv_errs)[0]
-                raise RuntimeClosedError("schema_error", path=issue["path"], message=issue["message"])
-            p_issues = lint_pack(dict(p_doc), checker_registry=checker_reg_map)
-            p_err = [i for i in p_issues if i.get("severity") == "error"]
-            if p_err:
-                issue = p_err[0]
-                raise RuntimeClosedError(str(issue["code"]), path=issue["path"], message=issue["message"])
-            composed_doc, _prov = compose_runtime_documents(p_doc, working_doc, operation="overlay")
-            # Keep only agent-scope monitors on the module's own contract while retaining tightened fields and composed responses
-            agent_mons = [m for m in composed_doc.get("monitors") or [] if m.get("applies_to") != "tenant_floor"]
-            agent_mon_names = {str(m.get("name")) for m in agent_mons}
-            agent_req_names = {m.get("requirement") for m in agent_mons}
-            agent_reqs = [
-                r
-                for r in composed_doc.get("requirements") or []
-                if r.get("name") in agent_req_names or r.get("name") in module_req_names
-            ]
-            agent_resps: List[Dict[str, Any]] = []
-            for resp in composed_doc.get("responses") or []:
-                if not isinstance(resp, Mapping):
-                    continue
-                response_rules = {rl["id"]: rl for rl in resp.get("rules") or []}
-                kept_rules = [
-                    copy.deepcopy(dict(rl))
-                    for rl in (resp.get("rules") or [])
-                    if isinstance(rl, Mapping)
-                    and isinstance(rl.get("trigger"), Mapping)
-                    and _rule_source_monitor(dict(rl), response_rules) in agent_mon_names
-                ]
-                if kept_rules:
-                    resp_copy = copy.deepcopy(dict(resp))
-                    resp_copy["rules"] = kept_rules
-                    agent_resps.append(resp_copy)
-            working_doc["requirements"] = agent_reqs
-            working_doc["monitors"] = agent_mons
-            if agent_resps or "responses" in working_doc:
-                working_doc["responses"] = agent_resps
+            accumulated, provenance = compose_runtime_documents(
+                p_doc, accumulated, operation="overlay", floor_provenance=provenance
+            )
             p_contract, _, _ = compile_runtime_document(
                 p_doc,
                 token_map_doc=token_map_doc,
@@ -182,6 +165,46 @@ def compile_runtime_document(
                     "pack_contract_digest": canonical_json_digest(p_contract),
                 }
             )
+        # Keep only agent-scope monitors on the module's own contract while retaining tightened fields and composed responses
+        agent_mons = [m for m in accumulated.get("monitors") or [] if m.get("applies_to") != "tenant_floor"]
+        agent_mon_names = {str(m.get("name")) for m in agent_mons}
+        agent_req_names = {m.get("requirement") for m in agent_mons}
+        agent_reqs = [
+            r
+            for r in accumulated.get("requirements") or []
+            if r.get("name") in agent_req_names or r.get("name") in module_req_names
+        ]
+        # A rule the module wrote is the module's, whichever monitor it watches; only the rules a pack brought, which
+        # watch a monitor of a floor, are left to the pack's own contract. A rule is the pack's when a pack declares a
+        # rule of that id in a response of that name.
+        pack_rule_ids = {
+            (str(resp.get("name")), str(rl.get("id")))
+            for p_doc in packs
+            for resp in p_doc.get("responses") or [] if isinstance(resp, Mapping)
+            for rl in resp.get("rules") or [] if isinstance(rl, Mapping)
+        }
+        agent_resps: List[Dict[str, Any]] = []
+        for resp in accumulated.get("responses") or []:
+            if not isinstance(resp, Mapping):
+                continue
+            response_rules = {rl["id"]: rl for rl in resp.get("rules") or []}
+            kept_rules = [
+                copy.deepcopy(dict(rl))
+                for rl in (resp.get("rules") or [])
+                if isinstance(rl, Mapping)
+                and (
+                    (str(resp.get("name")), str(rl.get("id"))) not in pack_rule_ids
+                    or (isinstance(rl.get("trigger"), Mapping) and _rule_source_monitor(dict(rl), response_rules) in agent_mon_names)
+                )
+            ]
+            if kept_rules:
+                resp_copy = copy.deepcopy(dict(resp))
+                resp_copy["rules"] = kept_rules
+                agent_resps.append(resp_copy)
+        working_doc["requirements"] = agent_reqs
+        working_doc["monitors"] = agent_mons
+        if agent_resps or "responses" in working_doc:
+            working_doc["responses"] = agent_resps
 
     # Composition may rewrite rules and drop floor monitors: re-check every deploy gate (RFC 0003 §7.6)
     _check_deploy_gates(working_doc)
@@ -196,6 +219,7 @@ def compile_runtime_document(
         or not isinstance(token_map_doc.get("tokens"), list)
     ):
         raise RuntimeClosedError("runtime_unresolved_alias", path=["tokens"], message="Expected tvl-token-map/1 with tokens entries")
+    _require_json_value(token_map_doc)
 
     local_decls, hosted_decls, backend_profiles, used_tokens = project_runtime_declarations(
         working_doc,

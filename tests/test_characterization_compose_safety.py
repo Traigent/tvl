@@ -231,12 +231,15 @@ def test_objective_band_removed_from_existing_objective() -> None:
     assert _validate_safety_narrowing(base, composed) == ["objective 'o': cannot remove its band"]
 
 
-def test_objective_band_eps_tolerance() -> None:
+def test_objective_band_comparison_is_exact() -> None:
+    """Bands compare as exact rationals: no tolerance, and the two target forms of one interval are equal."""
     base = _module(objectives=[{"name": "o", "band": {"target": [0.1, 0.5]}}])
-    inside = _module(objectives=[{"name": "o", "band": {"target": [0.1 - 1e-10, 0.5 + 1e-10]}}])
-    outside = _module(objectives=[{"name": "o", "band": {"target": [0.1 - 1e-8, 0.5]}}])
-    assert _validate_safety_narrowing(base, inside) == []
-    assert len(_validate_safety_narrowing(base, outside)) == 1
+    same_as_center = _module(objectives=[{"name": "o", "band": {"target": {"center": 0.3, "tol": 0.2}}}])
+    barely_wider_low = _module(objectives=[{"name": "o", "band": {"target": [0.1 - 1e-10, 0.5]}}])
+    barely_wider_high = _module(objectives=[{"name": "o", "band": {"target": [0.1, 0.5 + 1e-10]}}])
+    assert _validate_safety_narrowing(base, same_as_center) == []
+    assert len(_validate_safety_narrowing(base, barely_wider_low)) == 1
+    assert len(_validate_safety_narrowing(base, barely_wider_high)) == 1
 
 
 def test_objective_non_dict_band_raises_attribute_error() -> None:
@@ -264,10 +267,10 @@ def test_dropped_clauses_reported_per_kind_in_base_order() -> None:
     )
     composed = _module(structural=[{"expr": "a   =   1"}], derived=[])
     assert _validate_safety_narrowing(base, composed) == [
-        "constraints.structural: clause 'b = 2' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise restate it (or replace it with a strictly tighter bound on the same symbol).",
-        "constraints.structural: clause 'x = 1 => y = 2' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise restate it (or replace it with a strictly tighter bound on the same symbol).",
-        "constraints.derived: clause '{\"require\":\"env.context.n >= 3000\"}' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise restate it (or replace it with a strictly tighter bound on the same symbol).",
-        "constraints.derived: clause 'plain derived' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise restate it (or replace it with a strictly tighter bound on the same symbol).",
+        "constraints.structural: clause 'b = 2' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise restate it.",
+        "constraints.structural: clause 'x = 1 => y = 2' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise restate it.",
+        "constraints.derived: clause '{\"require\":\"env.context.n >= 3000\"}' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason (a derived clause is waived by its JSON mapping, as quoted here, for example '{\"require\": \"env.context.cost <= 10\"}'); otherwise restate it (or replace it with a strictly tighter bound on the same symbol).",
+        "constraints.derived: clause 'plain derived' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason (a derived clause is waived by its JSON mapping, as quoted here, for example '{\"require\": \"env.context.cost <= 10\"}'); otherwise restate it (or replace it with a strictly tighter bound on the same symbol).",
     ]
 
 
@@ -303,7 +306,7 @@ def test_structural_string_bounds_and_missing_sections() -> None:
     composed = {"constraints": {"structural": ["n >= 2"]}}
     assert _validate_safety_narrowing(base, composed) == []
     assert _validate_safety_narrowing(base, {}) == [
-        "constraints.structural: clause 'n >= 1' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise restate it (or replace it with a strictly tighter bound on the same symbol)."
+        "constraints.structural: clause 'n >= 1' was dropped by the overlay. If the narrowed domains make it vacuous, declare it under _tvl_overlay.waives with a reason; otherwise restate it."
     ]
     assert _validate_safety_narrowing({"constraints": None}, {}) == []
 

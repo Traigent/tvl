@@ -17,6 +17,7 @@ This directory holds the formal semantics of TVL and the RFCs that change the la
 | [0005](rfc-0005-persistence-and-census-aggregates.md) | Breach Persistence and Census Aggregates | Accepted (2026-10-23) | TVL 1.5 |
 | [0013](rfc-0013-requirements-and-realizations.md) | Requirements and Realizations: a limit on an Evaluator check, what implements it, and the examples that test it | Accepted (2026-12-07) | TVL 1.8 |
 | [0014](rfc-0014-requirement-verdict-report.md) | One verdict per Requirement: what was counted, the bound beside the limit, and the chance of passing | Accepted (2026-12-08) | none (tool output) |
+| [0015](rfc-0015-the-gate-judges-the-whole-contract.md) | The gate judges the whole contract: a valid candidate, evidence from the named evaluation, one evidence form | Draft | TVL 1.9 |
 
 The status column is read from each RFC's header; the RFC is the authority if they ever differ.
 

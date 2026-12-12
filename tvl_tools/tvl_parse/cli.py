@@ -10,7 +10,7 @@ from tvl_tools.cli_utils import (
     add_version_arg,
     get_format,
     handle_error,
-    load_yaml_safely,
+    load_tvl_yaml,
     print_output,
 )
 
@@ -28,7 +28,7 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        ast = load_yaml_safely(args.file)
+        ast = load_tvl_yaml(args.file)
         if not isinstance(ast, dict):
             raise TypeError("TVL module must be a mapping at the top level")
         output: dict[str, Any] = {

@@ -89,17 +89,17 @@ You should see:
 Structural constraints UNSAT.
 - constraints.structural.0
     expression: model = "small"
-      clause: model == 'small'
+      clause: model = 'small'
 - constraints.structural.1
     expression: not (model = "small") or (max_tool_calls <= 2)
       clause: max_tool_calls <= 2
-      clause: not model == 'small'
+      clause: not model = 'small'
 - constraints.structural.2
     expression: max_tool_calls >= 4
       clause: max_tool_calls >= 4
 ```
 
-The entries are the three rules. The tools count from 0, so `constraints.structural.0` is the first rule. For each rule, the checker prints the rule as it read it (`expression`), then its <Term id="clause">clauses</Term>: the separate ways the rule can hold. A rule holds when at least one of its clauses holds. The second rule, a `when`/`then` rule, fails only for a small model with a limit above two, so it holds exactly when the model is not small or the limit is at most two. The checker writes formulas in its own notation, with `==` and single quotes; they mean the same as `=` in your file.
+The entries are the three rules. The tools count from 0, so `constraints.structural.0` is the first rule. For each rule, the checker prints the rule as it read it (`expression`), then its <Term id="clause">clauses</Term>: the separate ways the rule can hold. A rule holds when at least one of its clauses holds. The second rule, a `when`/`then` rule, fails only for a small model with a limit above two, so it holds exactly when the model is not small or the limit is at most two. The checker writes strings in single quotes; they mean the same as the double quotes in your file.
 
 </TryIt>
 

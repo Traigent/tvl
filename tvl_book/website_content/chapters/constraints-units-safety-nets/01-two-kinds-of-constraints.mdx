@@ -36,7 +36,7 @@ choose) and can be checked before any trials run.
 # Fragment: constraints section only (embed in full TVL module)
 constraints:
   structural:
-    # Checked statically; a validator may compile these to SAT/SMT
+    # Checked statically by the structural solver (tvl-check-structural)
     - expr: "temperature <= 0.8"
     - when: model = "gpt-4o"
       then: max_tokens >= 1000

@@ -1,0 +1,17 @@
+case_format: tvl-gate-case/1
+id: P27
+description: n = 1
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.bundle.yml:
+    objective_values:
+      accuracy:
+        n: 1
+expected:
+  exit_code: 2
+  absent:
+  - code
+  - decision
+  schema_issue_paths:
+  - objective_values.accuracy.n

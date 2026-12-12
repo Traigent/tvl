@@ -1,8 +1,10 @@
 # Promotion Gate I/O Specification
 
-**Version**: 1.2
+**Version**: 1.3
 **Status**: Draft
-**Date**: October 2026
+**Date**: December 2026
+
+**Change in 1.3 (2026-12-12, RFC 0015, TVL 1.9)**: the gate takes the candidate's configuration (`--config`) and checks it before any statistic (§1.4); both bundles carry an `evaluation` block that is compared with the module (§1.3); an objective entry has exactly one form (§1.1); the `--policy` form and the deprecated bundle maps are removed; new codes in §8.
 
 **Change in 1.2 (2026-10-24)**: adds a fourth decision, `Error` (§5.0), returned when a check is undefined; today that is a chance constraint with zero trials or no trial count, code `zero_trials`.
 
@@ -19,10 +21,13 @@ The promotion gate accepts a measurement bundle containing objective values and 
 Canonical CLI:
 
 ```bash
-tvl-ci-gate <module> <incumbent-bundle> <candidate-bundle> --json
+tvl-ci-gate <module> <incumbent-bundle> <candidate-bundle> --config <candidate-config> [--json]
 ```
 
-The module is the source of `objectives` and `promotion_policy`.
+The module is the source of `objectives`, `promotion_policy`, the constraints and the evaluation set. `--config` is
+required: the gate decides `Valid(candidate)` of Definition 9.11 from it. The earlier two-file form and `--policy` are
+removed; a call without the module or without `--config`, or with `--policy`, is a usage error (exit 2, no `decision`).
+The gate reads the module it is given: when organisation packs apply, pass the composed module.
 
 Calibration certificates are not supported yet. A module is in a *strict evidence mode* when one of the triggers of [RFC 0001 §3.6](../formalization/rfc-0001-knob-bindings-cvars-policies.md#36-strict-promotion-fail-closed-semantics) holds; promotion then requires a valid certificate for every calibrated value. The current measurement-bundle format cannot carry these certificates.
 
@@ -38,13 +43,16 @@ A module with `chance_constraints` and none of these has nothing to certify and 
 
 Objective values can be provided in two forms:
 
+An entry is a closed object of exactly one of two forms. Never both; any other key (including `p_value` and `delta`) is a
+schema error.
+
 **Raw Sample Form** (preferred when available):
 
 ```yaml
 objective_values:
   latency_p95_ms:
-    samples: [142, 151, 138, 145, 139, 148, 144, 141, 147, 143]
-    paired: false  # Optional: true if samples are paired with incumbent
+    samples: [142, 151, 138, 145, 139, 148, 144, 141, 147, 143]   # finite numbers, at least one
+    paired: false  # Optional: true if samples are paired with incumbent; read from the candidate entry
 ```
 
 **Aggregated Statistics Form** (when raw samples not available):
@@ -52,14 +60,17 @@ objective_values:
 ```yaml
 objective_values:
   accuracy:
-    mean: 0.91
-    std: 0.04
-    n: 50
+    mean: 0.91   # finite, required
+    std: 0.04    # finite, >= 0, required
+    n: 50        # integer >= 2, required
 ```
 
-No other summary form is part of the canonical CLI contract. A summary with neither a non-empty `samples` list nor all three of
-`mean`, `std` and `n` (for example, the deprecated top-level `objectives` map) is not accepted as promotion evidence:
-`tvl-ci-gate` requires raw samples or the complete aggregated `mean/std/n`.
+Both arms of one objective use the same form; otherwise the readiness issue is `mixed_evidence_form`. `paired: true`
+needs raw samples of equal length on both arms; otherwise the readiness issue is `paired_evidence_invalid`. The bundle has
+no other summary form: the deprecated top-level maps `objectives` and `chance` and the top-level `summary` are schema errors.
+Every bundle (and the configuration) declares `module_id`, and it is the module's: otherwise the gate refuses with `evidence_mismatch` (path `<role>.module_id`) or `invalid_configuration` (issue `module_mismatch`). A supplied chance or promotion-monitor outcome is validated in both bundles; a present but empty outcome is malformed, not `zero_trials`.
+These rules hold for banded objectives as for any other, and a banded objective missing from either arm never promotes.
+An entry whose name the module does not declare is refused (`unknown_evidence_name`).
 
 ### 1.2 Chance Constraint Outcomes
 
@@ -69,6 +80,9 @@ chance_outcomes:
     violations: 2
     trials: 100
 ```
+
+Both counts are required: an outcome without `violations` is refused, not read as zero, and `violations` above `trials`
+is malformed (`contradictory_counts`).
 
 ### 1.3 Complete Input Structure
 
@@ -107,6 +121,8 @@ candidate:
       violations: 2
       trials: 100
 
+# The bundles also carry the evaluation block of §1.3.
+
 # From module's promotion_policy
 policy:
   alpha: 0.05
@@ -138,6 +154,73 @@ objectives:
 `metric_ref` is optional metadata from the module. The promotion gate still keys evidence by objective name; the
 runtime may use `metric_ref` upstream to resolve how each objective was computed.
 
+**The `evaluation` block.** Each bundle carries an object `evaluation`, with exactly these optional keys (a schema error for
+any other key):
+
+```yaml
+evaluation:
+  dataset: demo_holdout        # string
+  seed: 11                     # integer
+  digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"   # string
+  snapshot_id: "2026-12-01T00:00:00Z"   # string
+  config_digest: "d10b629ce0cab8ef72077030f555b1fce3852009932c1e8ff40446bb9b6edd2b"   # 64 lowercase hex
+```
+
+The module gives the expected values. The evaluation set is `evaluation_set.holdout` when the module declares one, else
+`evaluation_set`. `dataset` is required and must equal that set's `dataset`; `seed` and `digest` are required, and must
+be equal, when that set declares them; `snapshot_id` is required and must equal `environment.snapshot_id`. A key the
+module does not pin is not compared. A missing or different key in either bundle is `evidence_mismatch` (exit 2, no
+decision).
+
+The candidate bundle also carries `config_digest`: the lowercase hexadecimal SHA-256 of the canonical JSON
+(`tvl.canonical.canonical_json_digest`) of the `assignments` mapping of the configuration given with `--config`, with no
+coercion (`1` and `1.0` differ). `tvl-config-validate --json` prints the same digest as `config_digest`. A missing or
+different digest is an `invalid_configuration` issue (`config_digest_missing`, `config_digest_mismatch`). The incumbent's
+`config_digest` is never read. A digest is exactly 64 lowercase hexadecimal characters; any other character, a trailing newline included, is a schema error.
+
+The assignments must denote one setting. Two entries that flatten to the same variable path (`tuning.retries: 3` beside
+`tuning: {retries: 2}`) are refused as `duplicate_assignment_path`, whatever their order. A number whose exact decimal text is not the
+value its canonical JSON form gives (more significant digits than a binary64 float holds, or not finite) is refused as
+`assignment_number_inexact`, because two such settings would share one digest. Ordinary numbers (`0.1`, `1e-3`, `1.50`) are accepted. Both
+refusals happen when the configuration is read (exit 2 from `tvl-ci-gate`, the issues listing `code` and `path`) and in the library functions
+that check a configuration. `module_id` of the configuration and of both bundles is a non-empty string equal to the module's `tvl.module`, compared directly.
+
+**This is the producer's declaration, not proof.** The gate cannot see how the numbers were produced or recompute the digest of
+a dataset. The check catches a bundle from the wrong module, dataset, snapshot or configuration. It does not stop a producer
+who declares the right values and measures something else.
+
+### 1.4 Order of checks and which outcome wins
+
+The gate runs these steps in order. Each step reports all of its issues; the first failing step decides and later steps do
+not run (formal semantics Definition 9.11).
+
+| Step | Check | Outcome on failure |
+|------|-------|--------------------|
+| 0 | module loads and lints | lint issues, exit 2 |
+| 1 | schema of module, configuration and bundles | schema error (`ok: false`, `error`, `issues`; no `code`, no `decision`), exit 2 |
+| 2 | candidate validity: domain membership, structural constraints, derived preconditions against the pinned environment; any check that cannot be evaluated; candidate `config_digest` | `code: invalid_configuration`, `issues` (each with `code`, `message`, and `path` or `constraint_index`), exit 2, no `decision` |
+| 3 | evidence identity: the `evaluation` block of both bundles against the module | `code: evidence_mismatch`, `issues` with `path` `<role>.evaluation.<key>`, exit 2, no `decision` |
+| 4 | evidence form: readiness (`readiness_issues`) | `readiness_issues`, exit 2, no `decision` |
+| 5 | statistics (§5): `Error`, then `Reject`, then `NoDecision`, then `Promote` | the decision; exit 0 only for `Promote` |
+
+Exploration budgets are not part of step 2. There is no solver call: a valid candidate is a witness that the module is
+satisfiable. Messages never repeat a value from a configuration or a bundle.
+
+The library function `epsilon_pareto_gate` is the statistical part (step 5): it decides Acceptable and StatDominates and
+does not check `Valid`, evidence identity or the configuration. `tvl-measure-validate` applies the same configuration and
+digest checks to a bundle given a module and a configuration.
+
+A caller of `epsilon_pareto_gate` must run these checks first, in this order, as `tvl-ci-gate` does; the function does none of
+them and a bundle that fails any of them can still be promoted by it:
+
+1. `tvl.configuration.load_configuration` (or the schema of the configuration) and `tvl.measurement.load_measurement` (or `check_measurement_schema`) for both bundles.
+2. `tvl.configuration.candidate_validity_issues(module, config, candidate)`: domains, constraints, derived preconditions, `module_id`, and the digest.
+3. `tvl.measurement.evidence_identity_issues` for each bundle (the `evaluation` block and `module_id`).
+4. `tvl.measurement.prepare_measurement_bundle` for each bundle and `pair_readiness_issues` for the pair: readiness, including the binding of a promotion monitor's `n` to the Holdout count of the Realization (`realization_count_mismatch`).
+
+A non-empty result of any of them means no call. The function itself refuses malformed evidence and a band alpha outside (0, 0.5)
+with a `SchemaError` or `ParseError`, and decides nothing else.
+
 ---
 
 ## 2. Output: Decision + Evidence Bundle
@@ -148,7 +231,7 @@ decision: "Reject"   # "Promote" | "Reject" | "NoDecision" | "Error"
 evidence:
   per_objective:
     latency_p95_ms:
-      test_type: "welch"           # "welch" | "paired" ("precomputed" only for library calls with pre-computed p-values)
+      test_type: "welch"           # "welch" | "paired"
       n_incumbent: 10
       n_candidate: 10
       mean_incumbent: 143.8
@@ -226,7 +309,7 @@ When the module declares promotion monitors, `evidence.promotion_monitors.<name>
 | Key | Meaning |
 |---|---|
 | `requirement` | the Requirement the monitor belongs to |
-| `limit` | the limit rate, rounded to 0.1 percentage point (`0` for `zero_tolerance`, `-` for a metered requirement) |
+| `limit` | the declared limit rate as an exact percentage, never rounded (`0` for `zero_tolerance`, `-` for a metered requirement) |
 | `upper_bound` | exact one-sided upper bound on the failure rate for the reported counts, rounded up to 0.1 percentage point |
 | `lower_bound` | exact one-sided lower bound, rounded down to 0.1 percentage point |
 | `minimum` | the smallest example count that can reach `MET` (RFC 0013 2.6) |
@@ -253,20 +336,20 @@ Does either arm have fewer than 2 observations (n < 2)?
     │   └── Use Welch's t-test over mean/std/n
     │
     └── YES (raw samples available)
-        └── Is `paired: true` set AND do both sample lists have the same length?
+        └── Is `paired: true` set on the candidate's entry? (the readiness check has already required equal-length samples on both arms)
             ├── YES: Use paired t-test on diff = candidate − incumbent (per instance)
             │   └── Non-inferiority: t = (σᵢ × mean(diff) + εᵢ) / (std(diff) / sqrt(n))
             │   └── Superiority:     t = (σᵢ × mean(diff) − εᵢ) / (std(diff) / sqrt(n))
             │   └── df = n - 1
             │
-            └── NO: Use Welch's t-test (DEFAULT)
+            └── NO (`paired` absent or false): Use Welch's t-test (DEFAULT)
                 └── Welch is safer; handles unequal variances
                 └── df = Welch-Satterthwaite approximation
 ```
 
-**Default**: Use Welch's t-test unless `paired: true` is set in the candidate's objective entry and the two sample lists have equal length.
+**Default**: Use Welch's t-test unless `paired: true` is set in the candidate's objective entry. `paired: true` without equal-length samples on both arms is the readiness issue `paired_evidence_invalid`, not a fallback to Welch's test.
 
-**Arm with samples next to stated statistics**: the test runs on the statistics derived from the samples, which are authoritative; stated `mean/std/n` on that arm are a consistency check only. A stated value that contradicts the samples gives `NoDecision` with `missing_statistical_evidence`. When both arms have samples, the samples are tested and stated statistics are not read. An arm that lacks one of `mean`, `std` or `n` gives the same code, and its statistic is never read as 0. See the §7.2 paragraph "No statistics at all".
+**One form per objective**: an entry is samples or `mean/std/n`, never both, and both arms use the same form (§1.1). For samples, `n` is the sample count, `mean` the sample mean and `std` the sample standard deviation with ddof=1. One function reads the evidence for the readiness check and for the decision, on the library path too. A statistic that is not part of the entry's form is never read, and nothing defaults to 0. The earlier cross-check of stated statistics against samples is removed.
 
 ### 3.2 Non-Inferiority Test
 
@@ -321,7 +404,7 @@ finite non-negative `std`; anything else is `inconclusive`.
 - **`std = 0`** (`n ≥ 2`): each test statistic is +∞ or −∞ by the sign of its numerator. A mean strictly inside
   `(L, U)` passes; a mean exactly on `L` or `U` gives `t = 0` for that edge, so the result is `inconclusive`.
 
-For a banded objective with target [L, U] and significance level α:
+For a banded objective with target [L, U] and significance level α (0 < α < 0.5):
 
 **Important**: TOST uses a confidence interval with confidence level **1 − 2α**, rather than 1 − α.
 
@@ -338,7 +421,7 @@ p₁ = P(T > t₁)  # One-sided
 p₂ = P(T > t₂)  # One-sided
 ```
 
-**Pass condition**: max(p₁, p₂) < α
+**Pass condition**: max(p₁, p₂) < α, where α is greater than 0 and below 0.5 (the schema, the lint and the gate refuse any other band alpha). At 0.5 or more a mean exactly on an edge, which has p = 0.5 for that edge, would meet the rule, and the 1 − 2α confidence level would not be positive.
 
 **Equivalently**: the (1 - 2α) CI for μ lies strictly inside the open interval (L, U). A CI that touches a band
 edge does not pass; with `std = 0` the CI is the single point `mean`, so a mean exactly on an edge does not pass.
@@ -352,13 +435,11 @@ For threshold θ and confidence γ with observed k violations in n trials:
 ```python
 from scipy.stats import beta
 
-alpha_tail = 1 - γ
-
 # One-sided lower bound (reported for completeness)
-ci_lower = beta.ppf(alpha_tail, k, n - k + 1) if k > 0 else 0.0
+ci_lower = beta.isf(γ, k, n - k + 1) if k > 0 else 0.0
 
-# One-sided upper bound at confidence level γ
-ci_upper = beta.ppf(1 - alpha_tail, k + 1, n - k) if k < n else 1.0
+# One-sided upper bound at confidence level γ, with γ passed as it is
+ci_upper = beta.ppf(γ, k + 1, n - k) if k < n else 1.0
 ```
 
 **Pass condition**: ci_upper ≤ θ
@@ -417,9 +498,9 @@ When α ≤ 0.5, adjusting the inferiority family cannot make a candidate promot
 
 Return `"Error"` first, before any other branch, when a check is undefined. Today this is a chance constraint with zero trials or no trial count (`zero_trials`, Definition 9.8 of the formal semantics). `Error` is neither `Reject` nor `NoDecision`. The evidence bundle lists the codes in `summary.chance_error_codes`, and `summary.decision_reason` names the constraints.
 
-`tvl-ci-gate` reports this decision as `Decision: Error` and exits 2. Through the CLI, only a bundle that uses the
-deprecated top-level `chance` summary can reach this decision (see below), so `warnings` lists
-`deprecated_measurement_chance` for that bundle. With `--json` it prints:
+`tvl-ci-gate` reports this decision as `Decision: Error` and exits 2. Bundle files cannot reach it: `chance_outcomes`
+needs `trials >= 1`, and the deprecated top-level `chance` summary is removed. It is reachable through the library function
+`epsilon_pareto_gate`, and the object a caller sees has this shape:
 
 ```json
 {
@@ -427,18 +508,12 @@ deprecated top-level `chance` summary can reach this decision (see below), so `w
   "decision": "Error",
   "error": "zero_trials: no trials for chance constraints: toxicity_rate",
   "codes": ["zero_trials"],
-  "warnings": [
-    {
-      "code": "deprecated_measurement_chance",
-      "message": "Top-level 'chance' is deprecated. Use 'chance_outcomes.<name>.violations' and 'chance_outcomes.<name>.trials'.",
-      "source": "candidate.json"
-    }
-  ],
+  "warnings": [],
   "evidence": { "...": "..." }
 }
 ```
 
-With canonical `chance_outcomes`, a `trials` of 0 or a missing `trials` is a schema error when the file is loaded (exit 2, no `decision`). With the deprecated top-level `chance` summary, `summary.trials: 0` passes the schema and reaches the gate, which returns `Error` with `zero_trials` (exit 2). A bundle passed to the gate in Python also gets `Error`.
+A `trials` of 0 or a missing `trials` in `chance_outcomes` is a schema error when the file is loaded (exit 2, no `decision`). A candidate bundle passed to the gate in Python with `trials: 0`, or with no `trials` key, gets `Error` with `zero_trials`. `trials: null`, and any key other than `violations` and `trials`, is malformed evidence on both bundles (`contradictory_counts`, the library raises).
 
 ### 5.1 Promote Decision
 
@@ -449,9 +524,9 @@ Return `"Promote"` if ALL of the following are true:
 3. All banded objectives pass TOST
 4. All chance constraints pass
 5. No inferiority test demonstrates a regression (§5.2, item 1)
-6. If the module declares promotion monitors (TVL 1.3, formal semantics Definition 12.15), every promotion monitor returns `MET`
+6. If the module declares promotion monitors (TVL 1.3, formal semantics Definition 12.15), every promotion monitor of a requirement that blocks promotion returns `MET`; a monitor of a requirement with `blocks_promotion: false` is shown in the report and does not decide
 
-Items 1–5 are the TVL 1.2 decision. A promotion monitor that returns `BREACHED` turns the result into `Reject`, and one that returns `UNKNOWN` turns a `Promote` into `NoDecision`; passing all monitors never turns a `NoDecision` into `Promote`.
+Items 1–5 are the TVL 1.2 decision. A promotion monitor of a requirement that blocks promotion and returns `BREACHED` turns the result into `Reject`, and one that returns `UNKNOWN` turns a `Promote` into `NoDecision`; passing all such monitors never turns a `NoDecision` into `Promote`. A monitor of a requirement with `blocks_promotion: false` is evaluated and shown in the report, whatever it returns, and takes no part in the decision.
 
 ### 5.2 Reject Decision
 
@@ -460,7 +535,7 @@ Return `"Reject"` if ANY of the following are true:
 1. Any inferiority test demonstrates regression beyond the allowed margin (adjusted `p_value_inferior < α` when adjustment is enabled)
 2. Any chance constraint fails
 3. Any banded objective has a point estimate outside its declared band
-4. Any promotion monitor returns `BREACHED`
+4. Any promotion monitor of a requirement that blocks promotion returns `BREACHED`
 
 ### 5.3 NoDecision
 
@@ -500,7 +575,7 @@ Effect sizes alone never decide statistical objective comparisons: a `Promote` r
 
 - **Empty or single-sample arm, standard objectives** (a non-banded objective with fewer than 2 observations in either the incumbent or the candidate arm): no variance can be estimated, so no t-test runs and the objective result is `inconclusive`; with every other check passing, the decision is `NoDecision`.
 - **Banded objectives** use the candidate's statistics only, so the incumbent's sample count does not matter. A candidate with fewer than 2 observations gives `out_of_band` (and `Reject`) when its point estimate is outside the band, and `inconclusive` when it is inside or there are no observations (§3.4).
-- **No statistics at all**: `tvl-ci-gate` refuses such a bundle with exit 2 before the gate runs. An objective entry with an empty `samples` list and no complete `mean/std/n` fails the measurement schema, so the error is a schema message. A module objective with no entry in `objective_values` passes the schema and is reported as `missing_statistical_evidence` under `readiness_issues`. The statistics are resolved as follows, however the gate is invoked, `tvl-ci-gate` included. When both arms have a nonempty `samples` list, the test runs on the samples and any stated `mean/std/n` is not read. Otherwise, an arm with a nonempty `samples` list is tested on the statistics its samples give, and the samples are authoritative: `n` is the sample count, `mean` the sample mean and `std` the sample std with ddof=1 (0.0 for a single sample, which is then `inconclusive`). A stated `mean/std/n` on such an arm is a consistency cross-check only; the test never reads it. The stated values must agree with the samples as follows. A stated `n` must equal the number of samples (exact comparison). A stated `mean` must agree with the sample mean to the precision it is written with: the difference is at most `0.5 * 10**-d`, where `d` is the number of decimal places in the shortest decimal string of the stated value as parsed (`str` of that value, so `0.0012` has four places and the allowance is 5e-5, a float32 `0.701` has three, a YAML `0.70` parses to `0.7` and has one, and an integer has none, so its allowance is 0.5). That allowance has a relative floor of `1e-9` of the sample value, so that a float64 value (a Python `float` or a `numpy.float64`) written at full precision (for example `np.mean`, which sums in a different order from the gate) agrees with the samples. A float32 or float16 value is read with the digits its own shortest representation shows, but it is compared as the exact float32 or float16 number, so a full-precision float32 statistic may disagree and then gives `NoDecision`. Compute statistics in float64 from the samples and write those values; `float()` of an existing float32 value keeps its float32 rounding. A `decimal.Decimal` stated value never agrees; pass a float. The comparison allows a further relative `1e-9` of the allowance for the rounding of the subtraction, so an exact half-unit difference agrees. A stated value too large to convert to a float disagrees. A stated `std` must agree in the same way with either the ddof=1 or the ddof=0 sample std; `std` is compared only with at least two samples. A non-finite or boolean stated value never agrees. A stated value that disagrees with its samples contradicts them. A contradicting statistic gives an `inconclusive` objective with `code: missing_statistical_evidence` and the decision `NoDecision`; its reason says the stated statistics disagree with the samples, and the evidence reports the `n` and `mean` the samples give, not the stated ones. An empty `samples` list is no samples, so the arm's stated statistics are used. An arm that still lacks one of `mean`, `std` or `n` (including an arm with neither samples nor statistics) gives an `inconclusive` objective with `code: missing_statistical_evidence` and the decision `NoDecision`; a mean the arm does not have is reported as `null`. On this sample-arm and standard-objective path a missing statistic is never read as 0. A single sample has no sample std; that arm is `inconclusive` by the fewer-than-2-observations rule, which does not read the std. A banded candidate called directly with a missing `mean` or `std` still reads it as 0.0; the schema requires the complete statistics, so `tvl-ci-gate` does not reach that case.
+- **No statistics at all**: `tvl-ci-gate` refuses such a bundle with exit 2 before the gate runs. An objective entry with an empty `samples` list and no complete `mean/std/n` fails the schema, so the error is a schema message. A module objective with no entry in `objective_values` passes the schema and is reported as `missing_statistical_evidence` under `readiness_issues`. The evidence of an arm is read in one form (§1.1): `n` of a sample arm is the sample count, `mean` the sample mean and `std` the sample std with ddof=1; a summary arm uses its stated `mean/std/n` (`n >= 2`). Nothing is read as 0. One sample has no std: the standard objective is `inconclusive`, so the decision is `NoDecision`.
 - **All objectives identical**: no objective can show superiority, so the result is usually `NoDecision`. It is not always: chance constraints and banded objectives are judged as usual (a failure gives `Reject`), and the standard-objective tests still run, so the outcome depends on α, ε, the adjustment method and pairing. For example, with α > 0.5 (allowed by the schema), ε = 0 and no adjustment, identical non-constant unpaired samples give an inferiority p-value of 0.5 < α and the decision is `Reject`.
 - **No objectives defined**: the module schema requires at least one objective, so such a module is rejected at validation. Called directly in Python with no objectives and no failing checks, the gate returns `NoDecision`.
 
@@ -521,10 +596,14 @@ The diagnostic catalog is [docs/reference/error-codes.md](../docs/reference/erro
 
 | Code | Description |
 |------|-------------|
-| `missing_statistical_evidence` | `objective_values.<name>` gives neither a nonempty `samples` list nor `mean/std/n` |
+| `missing_statistical_evidence` | a module objective has no entry in `objective_values` |
+| `mixed_evidence_form` | the two arms of one objective are in different forms (samples on one, `mean/std/n` on the other) |
+| `paired_evidence_invalid` | `paired: true` on the candidate entry, but the two arms are not both raw samples of equal length |
 | `missing_chance_counts` | `chance_outcomes.<name>` does not give `violations` and `trials` |
-| `missing_monitor_counts` | A promotion monitor has no valid `monitor_outcomes.<name>` counts in the candidate bundle |
-| `measurement_module_mismatch` | The bundle's `module_id` names a different module from the one the gate uses |
+| `contradictory_counts` | `chance_outcomes.<name>` has `violations` above `trials`, or a count that is not a non-negative integer; malformed evidence, never a decision (the library raises) |
+| `unknown_evidence_name` | an `objective_values`, `chance_outcomes` or promotion-monitor `monitor_outcomes` entry the module does not declare; path `<section>.<name>` (the library raises) |
+| `missing_monitor_counts` | A promotion monitor has no valid `monitor_outcomes.<name>` counts in the candidate bundle: `n`, `k`, `u`, `pl` are all required (none defaults to 0), `complete` is a required boolean for zero-tolerance, and `k` may not exceed `n` |
+| `malformed_evidence_section` | (library) `objective_values`, `chance_outcomes` or `monitor_outcomes` is present and not a mapping |
 | `calibration_evidence_unsupported` | The module needs calibration certificates, which the bundle cannot carry (§1) |
 
 **Gate and measurement results**:
@@ -536,10 +615,13 @@ The diagnostic catalog is [docs/reference/error-codes.md](../docs/reference/erro
 | `missing_measurement` | `tvl-measure-validate` | No chance outcome for a declared chance constraint |
 | `missing_statistical_runtime` | `tvl-measure-validate` | scipy is not installed, so chance constraints cannot be evaluated |
 | `unsupported_construct` | both tools | The input is a `tvl-runtime-report/1` file, not a measurement bundle |
-| `missing_statistical_evidence` | gate (per objective) | `NoDecision` with an `inconclusive` objective when an arm lacks `mean/std/n` (with no samples), or, on that path (an arm with samples next to an arm without samples), its stated statistics contradict its samples (§7.2) |
+| `invalid_configuration` | gate | the candidate configuration is not valid for the module, or its digest is missing or different (§1.4 step 2). Issue codes: `module_mismatch`, `missing_assignment`, `unknown_assignment`, `domain_violation`, `constraint_failed`, `derived_constraint_violation`, `configuration_unevaluable`, `config_digest_missing`, `config_digest_mismatch`, `duplicate_assignment_path`, `assignment_number_inexact`, and the constraint parse codes |
+| `evidence_mismatch` | gate | the `evaluation` block of a bundle is missing a key the module requires, or differs from the module (§1.3, §1.4 step 3) |
 
-**Warnings** for deprecated input forms: `deprecated_measurement_objectives`, `deprecated_measurement_chance`, `legacy_chance_not_convertible` (a legacy `chance` summary whose violation count cannot be reconstructed exactly), and `deprecated_ci_gate_policy_flag` (`--policy` used).
+**Warnings** for deprecated input forms: none. The deprecated forms (`objectives`, `chance`, `summary`, `--policy`) are removed, and the warnings that named them with them.
+
+Error object of steps 2 and 3 (exit 2, no `decision`): `{"ok": false, "code": "<code>", "error": "<code>: <fixed text>", "issues": [{"code", "message", "path" | "constraint_index"}], "warnings": []}`.
 
 **Module errors found by `tvl-lint`** (`tvl-ci-gate` also runs these checks on modules that use TVL 1.3 constructs): `missing_min_effect` (no `promotion_policy.min_effect` entry for a standard objective), `invalid_direction` (direction is not `maximize` or `minimize`) and `missing_band_target` (banded objective without a target).
 
-Fewer than 2 observations in an arm is not an error code: the objective result is `inconclusive` (§7.2).
+Fewer than 2 observations in an arm is not an error code: the objective result is `inconclusive` (§7.2). Codes of the tools that read the constraint text and the packs (`ambiguous_bare_word`, `unknown_bare_word`, `floor_min_samples_mismatch`) are defined in RFC 0015 §2.7 and §2.5.

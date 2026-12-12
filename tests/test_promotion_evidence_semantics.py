@@ -179,9 +179,9 @@ def test_measurement_for_another_module_is_not_promotion_ready() -> None:
         "objective_values": {"quality": {"mean": 0.82, "std": 0.04, "n": 100}},
     }
 
-    _normalized, _warnings, readiness = prepare_measurement_bundle(_module(), measurement)
+    _normalized, readiness = prepare_measurement_bundle(_module(), measurement)
 
-    assert "measurement_module_mismatch" in {issue["code"] for issue in readiness}
+    assert [(i["code"], i["path"]) for i in readiness if i["code"] == "evidence_mismatch"] == [("evidence_mismatch", "candidate.module_id")]
 
 
 def test_strict_calibration_cannot_silently_become_promotion_ready() -> None:
@@ -192,7 +192,7 @@ def test_strict_calibration_cannot_silently_become_promotion_ready() -> None:
         "objective_values": {"quality": {"mean": 0.82, "std": 0.04, "n": 100}},
     }
 
-    _normalized, _warnings, readiness = prepare_measurement_bundle(module, measurement)
+    _normalized, readiness = prepare_measurement_bundle(module, measurement)
 
     assert "calibration_evidence_unsupported" in {issue["code"] for issue in readiness}
 
@@ -232,14 +232,20 @@ def test_band_with_zero_sample_variance_follows_definition_9_6(cand_data, expect
 @pytest.mark.parametrize(
     "cand_data,expected",
     [
-        ({"mean": 1.5, "std": 0.0, "n": 1}, "out_of_band"),
         ({"samples": [1.5]}, "out_of_band"),
         ({"samples": [-0.5]}, "out_of_band"),
-        ({"mean": 0.5, "std": 0.0, "n": 1}, "inconclusive"),
         ({"samples": [0.5]}, "inconclusive"),
-        ({"mean": 1.5, "std": 0.0, "n": 0}, "inconclusive"),
     ],
 )
 def test_band_point_estimate_outside_band_rejects_below_two_observations(cand_data, expected) -> None:
     """§9.5: a point estimate outside the band is rejected; on-target with too little evidence is inconclusive."""
     assert _band(cand_data).verdict == expected
+
+
+@pytest.mark.parametrize("n", [1, 0, -3, 2.0, True])
+def test_summary_form_with_fewer_than_two_observations_is_not_evidence(n) -> None:
+    """RFC 0015 2.4: a stated mean over fewer than two observations is refused, not judged."""
+    from tests.gate_inputs import schema_error
+
+    with schema_error():
+        _band({"mean": 1.5, "std": 0.0, "n": n})

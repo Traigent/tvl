@@ -69,7 +69,7 @@ Mock validation notes:
 
 - `tvl-check-structural` on the base spec still passes
 - `tvl-check-operational` reports `env.context.latency_budget_ms <= 4000` is currently false
-- the hotfix overlay narrows the model choice but also widens one token limit silently
+- the hotfix overlay narrows the model choice but also widens one token limit
 
 ## Exercise Goals
 
@@ -111,10 +111,9 @@ tvl-check-structural composed-spec.tvl.yml --json
 What to notice:
 
 - narrowing the model domain is a plausible hotfix move
-- widening `max_tokens` to `1024` is not a safe narrowing move
-- `tvl-compose` does not catch it: in TVL 1.5 its narrowing checks cover added values in list domains and widened
-  `range` endpoints, not values added to a `set` mapping, so this overlay composes without an error. Read the diff.
-- a hotfix overlay that silently widens exposure should not be promoted under pressure
+- widening `max_tokens` to `1024` is not a narrowing move
+- `tvl-compose` catches it: it refuses the overlay with `TVAR 'max_tokens': cannot add values {'1024'} in overlay` and exits 2. Its narrowing checks cover added values in list and `set` domains and widened `range` endpoints, not every change (for example alpha, `min_effect` and the dataset), so read the diff of what it does not check.
+- a hotfix overlay that widens exposure should not be promoted under pressure
 
 ### Step 3. Check the Audit Trail (10 min)
 

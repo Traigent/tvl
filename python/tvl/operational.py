@@ -1,12 +1,21 @@
 from __future__ import annotations
 
-import ast
 import math
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Optional
 
-from .model import ValidationOptions, extract_validation_options
+from .versions import check_declared_version
+from .model import (
+    MAX_LITERAL_DIGITS,
+    ExactLiteralLimitError,
+    ValidationOptions,
+    bounded_fraction,
+    exact_to_str,
+    extract_validation_options,
+    literal_limit_violation,
+)
 
 
 @dataclass
@@ -23,7 +32,7 @@ class DerivedConstraint:
     expression: str
     symbol: Optional[list] = None
     operator: Optional[str] = None
-    value: Optional[float] = None
+    value: Optional[Fraction] = None
     legacy_symbols: list[str] = field(default_factory=list)
 
 
@@ -75,6 +84,7 @@ def build_operational_model(module: dict[str, Any]) -> OperationalModel:
 
 
 def check_operational(module: dict[str, Any]) -> OperationalResult:
+    check_declared_version(module)
     model = build_operational_model(module)
     issues: list[dict[str, Any]] = []
 
@@ -120,41 +130,21 @@ def _positive_int_beyond_float(value: Any) -> bool:
     return False
 
 
-def _beyond_float_probe(derived: DerivedConstraint) -> DerivedConstraint | None:
-    """Return the expression with its beyond-float right-hand literal replaced by 0, or None.
+def _beyond_limits_probe(derived: DerivedConstraint) -> DerivedConstraint | None:
+    """The constraint with its out-of-limits right-hand literal replaced by 0, or None.
 
-    Only a comparison whose right-hand side is an integer literal beyond the float range qualifies.
-    The probe is built on the parsed tree, so no source is regenerated and re-parsed. Callers run the
-    ordinary derived checks on the probe: its issue is what a small literal would show.
+    Only a well-formed ``LinExpr OP number`` whose right-hand number is outside the exact limits
+    (RFC 0015 section 2.7) qualifies. Callers run the ordinary derived checks on the probe: its
+    issue is what a small literal would show.
     """
-    expression = re.sub(r'(?<![=<>!])=(?![=])', '==', derived.expression)
-    try:
-        tree = ast.parse(expression, mode='eval')
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
+    parsed = _read_derived(derived.expression)
+    if parsed is None or not parsed[4]:
         return None
-    body = tree.body
-    if not isinstance(body, ast.Compare) or len(body.ops) != 1:
-        return None
-    comp = body.comparators[0]
-    if isinstance(comp, ast.UnaryOp) and isinstance(comp.op, ast.USub):
-        comp = comp.operand
-    if not (
-        _is_numeric_constant(comp)
-        and isinstance(comp.value, int)
-        and not isinstance(comp.value, bool)
-        and _literal_float(comp.value) is None
-    ):
-        return None
-    body.comparators[0] = ast.Constant(value=0)
-    symbol, operator, value, legacy = _parse_derived_tree(tree)
-    if not symbol or operator is None or value is None:
+    symbol, operator, value, legacy, _beyond = parsed
+    if not symbol:
         return None
     return DerivedConstraint(
-        expression=derived.expression,
-        symbol=symbol,
-        operator=operator,
-        value=value,
-        legacy_symbols=legacy,
+        expression=derived.expression, symbol=symbol, operator=operator, value=value, legacy_symbols=legacy
     )
 
 
@@ -216,197 +206,172 @@ def _validate_budgets(budget: BudgetSummary) -> tuple[list[dict[str, Any]], Opti
     return issues, binding
 
 
-def _flatten_prefixed_symbols(prefix: str, value: Any, symbol_table: dict[str, Any]) -> None:
+def _flatten_prefixed_symbols(
+    prefix: str, value: Any, symbol_table: dict[str, Any], ambiguous: Optional[set[str]] = None
+) -> None:
+    """Flatten the pinned context into dotted symbols. A path that two entries flatten to
+    (``a.b`` beside ``a: {b: ...}``) has no single value, so it is left out of the table: a derived
+    precondition that reads it cannot be evaluated, whatever the order of the keys."""
+    if ambiguous is None:
+        ambiguous = set()
     if isinstance(value, dict):
         for key, child in value.items():
             if not isinstance(key, str):
                 continue
             child_prefix = f"{prefix}.{key}" if prefix else key
-            _flatten_prefixed_symbols(child_prefix, child, symbol_table)
+            _flatten_prefixed_symbols(child_prefix, child, symbol_table, ambiguous)
+        return
+    if prefix in ambiguous or prefix in symbol_table:
+        ambiguous.add(prefix)
+        symbol_table.pop(prefix, None)
         return
     symbol_table[prefix] = value
 
 
+def duplicate_context_paths(context: Any) -> list[str]:
+    """The dotted paths that two entries of ``environment.context`` flatten to (``a.b`` beside ``a: {b: ...}``).
+
+    A path is a name, never a value. The list is empty when the context is not a mapping."""
+    if not isinstance(context, dict):
+        return []
+    ambiguous: set[str] = set()
+    _flatten_prefixed_symbols("env.context", context, {}, ambiguous)
+    return sorted(ambiguous)
+
+
+# tvl.ebnf: lin_arith_expr = affine_term , { ("+" | "-") , affine_term } , comparison_op , number ;
+#           affine_term = [ coefficient , "*" ] , env_ident | coefficient ;   number = -?[0-9]+(.[0-9]+)?(e[+-]?[0-9]+)?
+_DERIVED_TOKEN = re.compile(
+    r"""\s*(?:
+        (?P<number>-?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)(?![A-Za-z0-9_.])
+      | (?P<ident>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?![A-Za-z0-9_.])
+      | (?P<cmp><=|>=|<|>|=)(?![<>=!])
+      | (?P<op>[+*-])
+    )""",
+    re.VERBOSE,
+)
+# Longest expression read: a longer chain of terms is refused, as it is a stack hazard elsewhere.
+_DERIVED_MAX_DEPTH = 400
+_LIMIT_REFUSED = object()  # a number outside the exact limits (RFC 0015 section 2.7)
+
+
+def derived_tokens(expression: str) -> list[tuple[str, str]]:
+    """The tokens of a derived constraint, read by the one derived tokenizer (the evaluator's).
+
+    Kinds: ``number``, ``ident``, ``cmp``, ``op``, and ``other`` for one character that is not part
+    of the grammar (``/``, ``^``, a parenthesis, ...). The linter reads derived text through these
+    tokens too, so it cannot see a symbol where the evaluator sees a number (``1e-3``).
+    """
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(expression):
+        if not expression[pos:].strip():
+            break
+        match = _DERIVED_TOKEN.match(expression, pos)
+        if match is None:
+            pos += len(expression[pos:]) - len(expression[pos:].lstrip())
+            tokens.append(("other", expression[pos]))
+            pos += 1
+            continue
+        kind = match.lastgroup
+        text = match.group(kind)
+        # A minus sign belongs to a number only where a value may start (not after a value).
+        if kind == "number" and text.startswith("-") and tokens and tokens[-1][0] in {"number", "ident"}:
+            tokens.append(("op", "-"))
+            text = text[1:]
+        tokens.append((kind, text))
+        pos = match.end()
+        if len(tokens) > 4 * _DERIVED_MAX_DEPTH:
+            break
+    return tokens
+
+
+def _derived_tokens(expression: str) -> Optional[list[tuple[str, str]]]:
+    """The tokens of a derived constraint, or None when any text is outside the grammar."""
+    tokens = derived_tokens(expression)
+    if len(tokens) > 4 * _DERIVED_MAX_DEPTH or any(kind == "other" for kind, _text in tokens):
+        return None
+    return tokens
+
+
+def _number_value(text: str) -> Any:
+    try:
+        return bounded_fraction(text)
+    except ExactLiteralLimitError:
+        return _LIMIT_REFUSED
+
+
+def _read_derived(expression: str):
+    """``(terms, op, value, legacy_symbols, beyond)`` for ``LinExpr OP number``, or None.
+
+    Every literal is read exactly from its text by the one number reader. ``beyond`` is True when
+    the right-hand number is outside the limits (its value is then 0); any other literal outside
+    them makes the expression unsupported (None).
+    """
+    tokens = _derived_tokens(expression)
+    if tokens is None or len(tokens) < 3:
+        return None
+    ops = [i for i, (kind, _text) in enumerate(tokens) if kind == "cmp"]
+    if len(ops) != 1 or ops[0] != len(tokens) - 2 or tokens[-1][0] != "number":
+        return None
+    op_text = tokens[ops[0]][1]
+    right = _number_value(tokens[-1][1])
+    beyond = right is _LIMIT_REFUSED
+    value = Fraction(0) if beyond else right
+    terms: list = []
+    legacy: list[str] = []
+    i, end, sign = 0, ops[0], 1
+    count = 0
+    while True:
+        count += 1
+        if count > _DERIVED_MAX_DEPTH or i >= end:
+            return None
+        coefficient: Any = Fraction(1)
+        if tokens[i][0] == "number":
+            coefficient = _number_value(tokens[i][1])
+            if coefficient is _LIMIT_REFUSED:
+                return None
+            i += 1
+            if i < end and tokens[i] == ("op", "*"):
+                i += 1
+                if i >= end or tokens[i][0] != "ident":
+                    return None
+                terms.append((sign * coefficient, tokens[i][1]))
+                if "." not in tokens[i][1]:
+                    legacy.append(tokens[i][1])
+                i += 1
+            else:
+                value -= sign * coefficient  # a constant moves to the right-hand side
+        elif tokens[i][0] == "ident":
+            terms.append((sign * coefficient, tokens[i][1]))
+            if "." not in tokens[i][1]:
+                legacy.append(tokens[i][1])
+            i += 1
+        else:
+            return None
+        if i == end:
+            break
+        if tokens[i][0] != "op" or tokens[i][1] not in {"+", "-"}:
+            return None
+        sign = 1 if tokens[i][1] == "+" else -1
+        i += 1
+    return terms, "==" if op_text == "=" else op_text, value, list(dict.fromkeys(legacy)), beyond
+
+
 def _parse_derived_expression(
     expression: str,
-) -> tuple[Optional[list], Optional[str], Optional[float], list[str]]:
-    # Replace single `=` with `==` to support EBNF `lin_arith_expr` syntax in Python AST
-    expression = re.sub(r'(?<![=<>!])=(?![=])', '==', expression)
-
-    # Guard the parse itself as well as the walk: a sufficiently deep /
-    # long chained expression can blow the stack inside ast.parse() before
-    # _walk_derived ever runs, not just inside its own recursion.
-    try:
-        tree = ast.parse(expression, mode='eval')
-    except SyntaxError:
+) -> tuple[Optional[list], Optional[str], Optional[Fraction], list[str]]:
+    parsed = _read_derived(expression)
+    if parsed is None or parsed[4]:
         return None, None, None, []
-    except (RecursionError, MemoryError):
-        # CPython's parser reports a too-deep expression as MemoryError ("Parser stack overflowed").
-        return None, None, None, []
-    return _parse_derived_tree(tree)
+    return parsed[0], parsed[1], parsed[2], parsed[3]
 
 
-def _parse_derived_tree(tree: ast.Expression) -> tuple[list | None, str | None, float | None, list[str]]:
-    try:
-        comparison = _derived_comparison(tree.body)
-        if comparison is None:
-            return None, None, None, []
-        left, op, val = comparison
-        walked = _walk_derived(left)
-    except RecursionError:
-        # Defense in depth: the depth guard should prevent this, but never
-        # let stack exhaustion escape as an uncaught crash of the CLI check.
-        return None, None, None, []
-    if walked is None:
-        return None, None, None, []
-    return _fold_derived_terms(walked, op, val)
+def derived_expression_supported(expression: str) -> bool:
+    """True when the operational check reads ``expression`` as ``LinExpr OP number``.
 
-
-_DERIVED_OPERATORS = {ast.LtE: '<=', ast.GtE: '>=', ast.Lt: '<', ast.Gt: '>', ast.Eq: '=='}
-
-
-# Depth guard: a deeply-nested / long chained expression (e.g. thousands of
-# `x+x+...+x` terms) would otherwise recurse until the Python stack is
-# exhausted, raising an uncaught RecursionError. Bail to the graceful
-# "unparseable" path (return None) well before the real recursion limit.
-_DERIVED_MAX_DEPTH = 400
-
-
-def _is_numeric_constant(node: ast.AST) -> bool:
-    return isinstance(node, ast.Constant) and isinstance(node.value, (int, float))
-
-
-def _derived_symbol_name(node: ast.AST) -> tuple[Optional[str], bool]:
-    if isinstance(node, ast.Name):
-        return node.id, True
-    if isinstance(node, ast.Attribute):
-        parts = []
-        current = node
-        while isinstance(current, ast.Attribute):
-            parts.append(current.attr)
-            current = current.value
-        if isinstance(current, ast.Name):
-            parts.append(current.id)
-            return ".".join(reversed(parts)), False
-    return None, False
-
-
-def _scaled_symbol_term(value: Any, symbol_node: ast.AST, negate: bool = False):
-    """Return ``coefficient * symbol`` as walked terms, or None if not a symbol.
-
-    The coefficient is converted only after the symbol is recognised.
-    """
-    name, legacy = _derived_symbol_name(symbol_node)
-    if name is None:
-        return None
-    magnitude = _literal_float(value)
-    if magnitude is None:
-        return None
-    coefficient = -magnitude if negate else magnitude
-    return [(coefficient, name)], [name] if legacy else []
-
-
-def _literal_float(value: Any) -> Optional[float]:
-    """Return ``float(value)`` for a numeric literal, or None if it is beyond the float range.
-
-    Issue #245: an integer literal such as ``10**400`` is valid Python but has no
-    float; the derived walker treats that expression as unsupported, not as a crash.
-    """
-    try:
-        return float(value)
-    except OverflowError:
-        return None
-
-
-def _walk_derived(node: ast.AST, depth: int = 0):
-    if depth > _DERIVED_MAX_DEPTH:
-        return None
-    if _is_numeric_constant(node):
-        literal = _literal_float(node.value)
-        if literal is None:
-            return None
-        return [(literal, None)], []
-    if isinstance(node, (ast.Name, ast.Attribute)):
-        return _scaled_symbol_term(1.0, node)
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-        return _walk_signed(node, depth)
-    if isinstance(node, ast.BinOp):
-        return _walk_binop(node, depth)
-    return None
-
-
-def _walk_signed(node: ast.UnaryOp, depth: int):
-    sign = -1.0 if isinstance(node.op, ast.USub) else 1.0
-    child = _walk_derived(node.operand, depth + 1)
-    if child is None:
-        return None
-    child_terms, legacy_symbols = child
-    return [(sign * c, s) for c, s in child_terms], legacy_symbols
-
-
-def _walk_binop(node: ast.BinOp, depth: int):
-    if isinstance(node.op, (ast.Add, ast.Sub)):
-        left = _walk_derived(node.left, depth + 1)
-        right = _walk_derived(node.right, depth + 1)
-        if left is None or right is None:
-            return None
-        left_terms, left_legacy = left
-        right_terms, right_legacy = right
-        sign = -1.0 if isinstance(node.op, ast.Sub) else 1.0
-        return left_terms + [(sign * c, s) for c, s in right_terms], left_legacy + right_legacy
-    if isinstance(node.op, ast.Mult):
-        return _walk_product(node)
-    return None
-
-
-def _walk_product(node: ast.BinOp):
-    if _is_numeric_constant(node.left):
-        term = _scaled_symbol_term(node.left.value, node.right)
-        if term is not None:
-            return term
-    if _is_numeric_constant(node.right):
-        term = _scaled_symbol_term(node.right.value, node.left)
-        if term is not None:
-            return term
-    left = node.left
-    if isinstance(left, ast.UnaryOp) and isinstance(left.op, ast.USub) and _is_numeric_constant(left.operand):
-        return _scaled_symbol_term(left.operand.value, node.right, negate=True)
-    return None
-
-
-def _derived_comparison(body: ast.AST) -> Optional[tuple[ast.AST, str, float]]:
-    """Split ``<linear expr> OP <number>`` into its parts, or None if unsupported."""
-    if not isinstance(body, ast.Compare) or len(body.ops) != 1:
-        return None
-    op = _DERIVED_OPERATORS.get(type(body.ops[0]))
-    if op is None:
-        return None
-    comp = body.comparators[0]
-    if isinstance(comp, ast.UnaryOp) and isinstance(comp.op, ast.USub) and isinstance(comp.operand, ast.Constant):
-        magnitude = _literal_float(comp.operand.value)
-        if magnitude is None:
-            return None
-        val = -magnitude
-    elif _is_numeric_constant(comp):
-        val = _literal_float(comp.value)
-        if val is None:
-            return None
-    else:
-        return None
-    return body.left, op, val
-
-
-def _fold_derived_terms(walked: tuple[list, list[str]], op: str, val: float):
-    terms_raw, legacy_symbols = walked
-    terms = []
-    for c, s in terms_raw:
-        if s is None:
-            val -= c
-        else:
-            terms.append((c, s))
-
-    deduped_legacy = list(dict.fromkeys(legacy_symbols))
-    return terms, op, val, deduped_legacy
+    The one answer for the linter and the checker: a form this refuses is refused by both."""
+    return _parse_derived_expression(expression)[0] is not None
 
 
 def _validate_derived_constraints(
@@ -417,10 +382,20 @@ def _validate_derived_constraints(
     issues: list[dict[str, Any]] = []
     has_error = False
 
+    context = environment.get("context")
+    # A path two entries flatten to has no single value: refused whether or not a constraint reads it.
+    if duplicate_context_paths(context):
+        has_error = True
+        issues.append(
+            _derived_error(
+                "duplicate_assignment_path",
+                "Two entries of environment.context give the same dotted path; give each path once.",
+                ["environment", "context"],
+            )
+        )
     if not constraints:
         return issues, has_error
 
-    context = environment.get("context")
     if isinstance(context, dict):
         _flatten_prefixed_symbols("env.context", context, symbol_table)
 
@@ -433,6 +408,18 @@ def _validate_derived_constraints(
             issues.append(issue)
 
     return issues, has_error
+
+
+def _format_number(value: Fraction) -> str:
+    """The decimal text of an exact number: the float spelling when it is exact, else the exact text."""
+    as_float = float(value) if abs(value) < 10**300 else None
+    if as_float is not None and Fraction(as_float) == value:
+        return repr(as_float)
+    return exact_to_str(value)
+
+
+def _format_terms(terms: list) -> str:
+    return "[" + ", ".join(f"({_format_number(coeff)}, {name!r})" for coeff, name in terms) + "]"
 
 
 def _derived_error(code: str, message: str, path: list[Any]) -> dict[str, Any]:
@@ -459,53 +446,69 @@ def _derived_shape_issue(derived: DerivedConstraint, path: list[Any]) -> Optiona
 
 
 def _unsupported_form_issue(derived: DerivedConstraint, path: list[Any]) -> dict[str, Any]:
+    # The message never repeats the formula (RFC 0015 section 2.7); the path says which one.
     return _derived_error(
         "unsupported_derived_expression",
-        f"Derived constraint '{derived.expression}' must be of the form symbol OP value where OP is <=, >=, <, >, or =",
+        "A derived constraint must be of the form symbol OP value where OP is <=, >=, <, >, or =",
         path,
     )
 
 
+def _context_number(value: Any) -> Optional[Fraction]:
+    """The exact value of an ``env.context`` entry, or None when it is not a finite number.
+
+    How the exact value is reached depends on what the YAML reader kept:
+
+    * an integer is exact;
+    * a float is read from its shortest round-trip decimal text (``repr``), which is the text the
+      author wrote whenever it had at most 17 significant digits (the YAML reader keeps only the
+      binary64 value, so the source text itself is not available); the exact binary value is the
+      fallback when that text cannot be read;
+    A string is no number, whatever it spells.
+
+    A bool is no measurement, and NaN and infinities are not numbers.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        # The number limits (RFC 0015 section 2.7) apply to context values too: at most 40 digits.
+        return Fraction(value) if abs(value) < 10**MAX_LITERAL_DIGITS else None
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        text = repr(value)
+        if literal_limit_violation(text.lstrip("-")) is not None:
+            return None
+        try:
+            return Fraction(text)
+        except ValueError:  # pragma: no cover - repr of a finite float is always a decimal
+            return Fraction(value)
+    return None
+
+
 def _sum_derived_terms(
     terms: list, symbol_table: dict[str, Any]
-) -> tuple[Optional[str], float, list[str], list[str]]:
-    """Sum ``coeff * env value`` over the terms.
+) -> tuple[Optional[str], Fraction, list[str], list[str]]:
+    """Sum ``coeff * env value`` exactly over the terms.
 
     Returns ``(invalid_symbol, total, missing, non_numeric)``; the scan stops at
     the first symbol outside ``env.context.``.
     """
-    total_value = 0.0
+    total_value = Fraction(0)
     missing: list[str] = []
     non_numeric: list[str] = []
     for coeff, sym in terms:
         if not sym.startswith("env.context."):
-            return sym, 0.0, [], []
-        sym_val = symbol_table.get(sym)
-        if sym_val is None:
+            return sym, Fraction(0), [], []
+        if sym not in symbol_table:
             missing.append(sym)
             continue
-        # A bool is not a measurement, and NaN/inf would defeat every inequality test.
-        if isinstance(sym_val, bool):
-            non_numeric.append(sym)
-            continue
-        try:
-            number = float(sym_val)
-        except (TypeError, ValueError, OverflowError):
-            non_numeric.append(sym)
-            continue
-        if not math.isfinite(number):
+        sym_val = symbol_table[sym]
+        number = _context_number(sym_val)
+        if number is None:
             non_numeric.append(sym)
             continue
         total_value += coeff * number
-    if (
-        not non_numeric
-        and not missing
-        and not math.isfinite(total_value)
-        and all(math.isfinite(coeff) for coeff, _sym in terms)
-    ):
-        # Finite terms can still overflow; report every symbol in the sum. An infinite
-        # coefficient is the literal's fault, not the symbols', and is reported by the caller.
-        non_numeric = [sym for _coeff, sym in terms]
     return None, total_value, missing, non_numeric
 
 
@@ -519,7 +522,7 @@ _DERIVED_VIOLATIONS = (
 )
 
 
-def _derived_violated(op: Any, numeric_value: float, val: Any) -> bool:
+def _derived_violated(op: Any, numeric_value: Fraction, val: Any) -> bool:
     for name, violated in _DERIVED_VIOLATIONS:
         if op == name:
             return violated(numeric_value, val)
@@ -528,11 +531,11 @@ def _derived_violated(op: Any, numeric_value: float, val: Any) -> bool:
 
 def _derived_operand_check(
     derived: DerivedConstraint, path: list[Any], symbol_table: dict[str, Any]
-) -> tuple[dict[str, Any] | None, float]:
+) -> tuple[dict[str, Any] | None, Fraction]:
     """Run the shape, symbol and finiteness checks on a supported form; return the first issue and the sum."""
     shape_issue = _derived_shape_issue(derived, path)
     if shape_issue is not None:
-        return shape_issue, 0.0
+        return shape_issue, Fraction(0)
 
     invalid_symbol, numeric_value, missing, non_numeric = _sum_derived_terms(derived.symbol, symbol_table)
     if invalid_symbol is not None:
@@ -540,25 +543,19 @@ def _derived_operand_check(
             "derived_invalid_symbol_reference",
             f"Operational preconditions may reference only env.context.* symbols; found '{invalid_symbol}'",
             path,
-        ), 0.0
+        ), Fraction(0)
     if missing:
         return _derived_error(
             "unknown_derived_symbol",
             f"Derived constraint references unknown environment symbol(s): {', '.join(missing)}",
             path,
-        ), 0.0
+        ), Fraction(0)
     if non_numeric:
         return _derived_error(
             "non_numeric_derived_symbol",
             f"Environment symbol(s) '{', '.join(non_numeric)}' must be numeric",
             path,
-        ), 0.0
-    if any(not math.isfinite(coeff) for coeff, _sym in derived.symbol):
-        return _derived_error(
-            "unsupported_derived_expression",
-            f"Derived constraint '{derived.expression}' has a numeric literal that is not finite",
-            path,
-        ), 0.0
+        ), Fraction(0)
     return None, numeric_value
 
 
@@ -569,17 +566,17 @@ def _derived_constraint_issue(
         shape_issue = _derived_shape_issue(derived, path)
         if shape_issue is not None:
             return shape_issue
-        probe = _beyond_float_probe(derived)
+        probe = _beyond_limits_probe(derived)
         if probe is None:
             return _unsupported_form_issue(derived, path)
-        # Issue #224: the form is right and the literal is what float() cannot hold. Any ordinary
+        # Issue #224: the form is right and the literal is what the exact limits refuse. Any ordinary
         # issue of the literal-0 form is what a small literal would show, so it is reported instead.
         probe_issue, _probe_sum = _derived_operand_check(probe, path, symbol_table)
         if probe_issue is not None:
             return probe_issue
         return _derived_error(
             "unsupported_derived_expression",
-            f"Derived constraint '{derived.expression}' has a numeric literal beyond the float range",
+            "A derived constraint has a numeric literal outside the exact limits (RFC 0015 section 2.7)",
             path,
         )
 
@@ -592,7 +589,20 @@ def _derived_constraint_issue(
     if _derived_violated(op, numeric_value, val):
         return _derived_error(
             "derived_constraint_violation",
-            f"{derived.symbol}={numeric_value} violates constraint {op} {val}",
+            f"{_format_terms(derived.symbol)}={_format_number(numeric_value)} violates constraint {op} {_format_number(val)}",
             path,
         )
     return None
+
+
+def check_derived_preconditions(module: dict[str, Any]) -> list[dict[str, Any]]:
+    """The derived (operational) preconditions of ``module`` against its pinned environment.
+
+    Returns the issues; every issue is an error. A derived precondition reads only
+    ``env.context.*`` symbols, so its value does not depend on a candidate's assignment, and
+    this check needs none. It leaves out the exploration budgets, which are not part of a
+    candidate's validity."""
+    check_declared_version(module)
+    model = build_operational_model(module)
+    issues, _has_error = _validate_derived_constraints(module, model.derived_constraints)
+    return issues

@@ -1,0 +1,14 @@
+id: K03
+description: "flag = True is a parse error whose message names true"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: flag, type: bool, domain: [true, false]}
+structural:
+  - "flag = True"
+expect:
+  structural: {exit: 2, status: error, code: invalid_structural_expression, message_contains: ["'true'"]}
+  validate: {error_codes: [invalid_structural_expression]}
+  configs:
+    - assignments: {flag: true}
+      ok: false
+      codes: [invalid_structural_expression]

@@ -10,7 +10,7 @@ If you are new to TVL, start with the example below and read it top to bottom on
 sections.
 
 !!! note "Language version"
-    This reference describes the core constructs of TVL, which is currently at version **1.8**. TVL 1.1 added calibrated variables (`cvars`), operational `policies`, and `promotion_policy.require_calibration` (RFC 0001); TVL 1.2 added `composites` (RFC 0002); TVL 1.3 added runtime `requirements`, `monitors`, `responses` and `tvl_pack` (RFC 0003, described below); TVL 1.4 added reactive outcome notifications, undecided-run notifications and notification guards (RFC 0004, described below; accepted 2026-10-21); TVL 1.5 added breach persistence and census aggregates (RFC 0005, described below; accepted 2026-10-23); TVL 1.8 added Requirements and Realizations (RFC 0013, described [below](#tvl-18-requirements-and-realizations); accepted 2026-12-07). All are conservative extensions, so a module that uses none of them (nor ownership `scope` for TVARs, the tuned variables declared under `tvars`, also added in 1.1) is also a valid 1.0 module. The RFCs live in `formalization/`, and diagnostic codes are listed in the [error code catalog](https://github.com/Traigent/tvl/blob/main/docs/reference/error-codes.md), which states which tools it covers.
+    This reference describes the core constructs of TVL, which is currently at version **1.9**. TVL 1.1 added calibrated variables (`cvars`), operational `policies`, and `promotion_policy.require_calibration` (RFC 0001); TVL 1.2 added `composites` (RFC 0002); TVL 1.3 added runtime `requirements`, `monitors`, `responses` and `tvl_pack` (RFC 0003, described below); TVL 1.4 added reactive outcome notifications, undecided-run notifications and notification guards (RFC 0004, described below; accepted 2026-10-21); TVL 1.5 added breach persistence and census aggregates (RFC 0005, described below; accepted 2026-10-23); TVL 1.8 added Requirements and Realizations (RFC 0013, described [below](#tvl-18-requirements-and-realizations); accepted 2026-12-07). All are conservative extensions, so a module that uses none of them (nor ownership `scope` for TVARs, the tuned variables declared under `tvars`, also added in 1.1) is also a valid 1.0 module. The RFCs live in `formalization/`, and diagnostic codes are listed in the [error code catalog](https://github.com/Traigent/tvl/blob/main/docs/reference/error-codes.md), which states which tools it covers.
 
 ## A Small RAG Agent
 
@@ -335,7 +335,7 @@ TVL separates constraints into structural rules and operational preconditions (`
 
 ### Structural Constraints
 
-Structural constraints are formulas over TVARs. They define the structurally feasible search space and are the part checked by SAT/SMT-based tooling (SMT: satisfiability modulo theories, SAT solving extended to typed values such as integers).
+Structural constraints are formulas over TVARs. They define the structurally feasible search space and are the part checked by the structural solver (`tvl-check-structural`, which uses OR-Tools CP-SAT; any solver that gives the same answers may be used).
 
 Forms:
 
@@ -417,6 +417,8 @@ objectives:
       alpha: 0.05
 ```
 
+A band's `alpha` is optional: a band without one uses `promotion_policy.alpha`. The alpha in force must be above 0 and below 0.5.
+
 ## Promotion Policy
 
 `promotion_policy` defines how a candidate is compared against an incumbent: the existing baseline configuration that the candidate would replace.
@@ -449,11 +451,11 @@ Here `latency_slo` names a violation-count measurement. The evidence bundle bind
 
 `threshold: 0.05` bounds the violation rate, not latency. The constraint passes only when the one-sided Clopper–Pearson upper bound at confidence `0.95` is at most `0.05`. The gate computes this bound separately for each constraint on the candidate's counts. Confidence is separate from promotion `alpha` and does not establish coverage across candidate selection.
 
-Missing named measurements or required counts make CLI evidence not promotion-ready (`missing_chance_counts`), before a decision is evaluated. Evaluated chance results with positive trials whose upper bound exceeds the threshold, including inconclusive ones, fail the constraint and lead to `Reject`. Zero trials is different: the chance check is undefined without trials (formal semantics §9.6, Definition 9.8), so the gate returns the decision `Error` with the code `zero_trials`, neither `Reject` nor `NoDecision`, before any other decision branch. With canonical `chance_outcomes`, a `trials` of 0 or a missing `trials` is a schema error when the file is loaded (exit 2, no `decision`). With the deprecated top-level `chance` summary, `summary.trials: 0` passes the schema and reaches the gate, which returns `Error` with `zero_trials` (exit 2). When the gate returns `Error`, `tvl-ci-gate` prints `Decision: Error` and exits 2.
+Missing named measurements or required counts make CLI evidence not promotion-ready (`missing_chance_counts`), before a decision is evaluated. Evaluated chance results with positive trials whose upper bound exceeds the threshold, including inconclusive ones, fail the constraint and lead to `Reject`. Zero trials is different: the chance check is undefined without trials (formal semantics §9.6, Definition 9.8), so the gate returns the decision `Error` with the code `zero_trials`, neither `Reject` nor `NoDecision`, before any other decision branch. With canonical `chance_outcomes`, a `trials` of 0 or a missing `trials` is a schema error when the file is loaded (exit 2, no `decision`). The top-level `chance` summary is removed from the bundle and is a schema error. The library function `epsilon_pareto_gate` returns `Error` with `zero_trials` for a candidate outcome with `trials: 0` or no `trials` key; `trials: null` is malformed evidence. When the gate returns `Error`, `tvl-ci-gate` prints `Decision: Error` and exits 2.
 
 ### Chance constraints and promotion monitors
 
-Chance constraints provide a hard acceptance filter: every non-pass rejects. Promotion monitors express runtime-style requirements on evaluation-set evidence and distinguish demonstrated breaches (`BREACHED`, mapped to `Reject`) from inconclusive evidence (`UNKNOWN`, mapped to `NoDecision`). Neither replaces the other. Formal semantics §12.7 and Theorem 12.3 specify the combined gate:
+Chance constraints provide a hard acceptance filter: every non-pass rejects. (A chance constraint with zero trials has no defined check: the gate returns `Error`, not `Reject`.) Promotion monitors express runtime-style requirements on evaluation-set evidence and distinguish demonstrated breaches (`BREACHED`, mapped to `Reject`) from inconclusive evidence (`UNKNOWN`, mapped to `NoDecision`). Neither replaces the other. Formal semantics §12.7 and Theorem 12.3 specify the combined gate:
 
 | Legacy promotion decision | Any promotion monitor `BREACHED` | No breach, any `UNKNOWN` | All monitors `MET` (or none) |
 |---|---|---|---|
@@ -565,7 +567,7 @@ By default, the composer enforces the checks below. They do not establish full s
 | `exploration.budgets` | `max_trials`, `max_spend_usd`, `max_wallclock_s` may not increase when present in both base and result; removal is not checked here |
 | `promotion_policy.chance_constraints` | a named constraint may not be dropped; `threshold` may only **decrease**; `confidence` may only **increase** |
 | `objectives` | may not be dropped; kind may not change (directional <-> banded); `direction` may not flip; a `band.target` may not be widened or removed (both `[low, high]` and `{center, tol}` forms); `band.alpha` may not be raised |
-| `constraints.structural` / `constraints.derived` | clauses may not be dropped unless waived, or replaced by a strictly tighter bound on the same left-hand side |
+| `constraints.structural` / `constraints.derived` | clauses may not be dropped unless waived; a derived clause may instead be replaced by a strictly tighter bound on the same left-hand side (a structural clause is identified by its parsed formula, not its text: `a => b => c` is `a => (b => c)`, and `{when: "a => b", then: "c"}` is the different formula `(a => b) => c`; spacing and redundant parentheses do not matter) |
 
 `threshold` bounds a violation rate, so raising it permits more violations; lowering
 `confidence` makes a weaker claim. Both are widenings even though the numbers move in
@@ -575,7 +577,7 @@ With validation enabled, every edge of an overlay **chain** is validated, not ju
 single pass-through overlay (`final` extends `weaken` extends `base`) would check `final`
 against the already-weakened `weaken` and launder the whole change.
 
-`--no-validate` bypasses these legacy module checks; runtime requirement composition checks still run. Review dataset and metric changes as evidence-contract changes, and waivers as explicit removals, separately from numeric narrowing.
+`--no-validate` bypasses these legacy module checks; runtime requirement composition checks still run, and adding a TVAR is still refused (the merge itself does not allow it). Review dataset and metric changes as evidence-contract changes, and waivers as explicit removals, separately from numeric narrowing.
 
 #### What this does NOT cover
 
@@ -635,8 +637,20 @@ _tvl_overlay:
 ```
 
 Clause syntax for a waiver: `expr` clauses are written verbatim; `when`/`then` clauses are
-written `<when> => <then>`. Whitespace is normalised, so reformatting a clause does not
-break the match.
+written `<when> => <then>`. A clause of `constraints.derived` (`require: ...`) is written as
+its JSON mapping, not as the bare expression:
+
+```yaml
+_tvl_overlay:
+  extends: base.tvl.yml
+  waives:
+    - clause: '{"require": "env.context.cost <= 10"}'
+      reason: "the cost budget moved to the platform team"
+```
+
+The bare text `env.context.cost <= 10` matches no clause and is reported as a stale waiver. The
+message of a dropped-clause error prints the exact text to paste. Whitespace is normalised,
+so reformatting a clause does not break the match.
 
 `reason` is mandatory, and a waiver that matches no clause in the base is an error rather
 than a no-op — a stale waiver usually means the clause text drifted, which would otherwise
@@ -709,7 +723,7 @@ passes; `tvl-lint` runs no schema. Use `tvl-validate`.
 
 | Key | Where | Type | Notes |
 |---|---|---|---|
-| `tvl_version` | module root, pack root | string `"1.3"`, `"1.4"`, `"1.5"` or DRAFT `"1.7"`, subject to the minima below | **required** as soon as `requirements`, `monitors` or `responses` appears (even empty) and in every pack. Absent: `runtime_version_required`. Unsupported, numeric or below-minimum values: `declared_version_below_constructs`. The schema accepts a string or a number so the lint can give the specific code. |
+| `tvl_version` | module root, pack root | string `"1.3"`, `"1.4"`, `"1.5"`, `"1.6"` (read as 1.5), DRAFT `"1.7"`, `"1.8"` or `"1.9"` (the language version is 1.9), subject to the minima below | **required** as soon as `requirements`, `monitors` or `responses` appears (even empty) and in every pack. Absent: `runtime_version_required`. A version that is not one of 1.0 to 1.9: `unknown_tvl_version`, always the first finding. Numeric or below-minimum values: `declared_version_below_constructs`. The schema accepts a string or a number so the lint can give the specific code. |
 | `requirements` | module root, pack root | list of requirement | optional in a module, required in a pack |
 | `monitors` | module root, pack root | list of monitor | optional in a module, required in a pack |
 | `responses` | module root, pack root | list of response | optional in both |
@@ -719,14 +733,14 @@ Construct version compatibility (runtime version lint checks feature presence):
 
 | Constructs present | Minimum version | Accepted document versions |
 |---|---|---|
-| Core constructs only, without runtime blocks | 1.0 | Version declaration not enforced by runtime lint |
-| `cvars`, `policies`, TVAR `scope`, without runtime blocks | 1.1 | Version declaration not enforced by runtime lint |
-| `composites`, without runtime blocks | 1.2 | Version declaration not enforced by runtime lint |
-| Only TVL 1.3 runtime constructs, or a pack without later features | 1.3 | `"1.3"`, `"1.4"`, `"1.5"` |
-| RFC 0004 reactive outcomes or guards | 1.4 | `"1.4"`, `"1.5"` |
-| RFC 0005 persistence or census aggregates | 1.5 | `"1.5"` |
-| RFC 0013 `realizations`, `blocks_promotion`, `holdout` and example counts, a checker `zero_tolerance` violation, a promotion-phase `aggregate_bound` monitor, the `latency_ms` metric | 1.8 | `"1.8"` (older versions: `declared_version_below_constructs`) |
-| DRAFT RFC 0011 Part A / RFC 0012: external or schedule triggers, `admit`, `protects`, `closure_scope` | 1.7 | `"1.7"` (not yet in a released version; `tvl-compile-runtime` refuses them with `unsupported_construct`) |
+| Core constructs only, without runtime blocks | 1.0 | Any known version, or none (not enforced by the runtime lint; `unknown_tvl_version` for a version that is not 1.0 to 1.9) |
+| `cvars`, `policies`, TVAR `scope`, without runtime blocks | 1.1 | Any known version, or none (not enforced by the runtime lint) |
+| `composites`, without runtime blocks | 1.2 | Any known version, or none (not enforced by the runtime lint) |
+| Only TVL 1.3 runtime constructs, or a pack without later features | 1.3 | `"1.3"` to `"1.9"` (`"1.6"` is read as 1.5) |
+| RFC 0004 reactive outcomes or guards | 1.4 | `"1.4"` to `"1.9"` |
+| RFC 0005 persistence or census aggregates | 1.5 | `"1.5"` to `"1.9"` |
+| RFC 0013 `realizations`, `blocks_promotion`, `holdout` and example counts, a checker `zero_tolerance` violation, a promotion-phase `aggregate_bound` monitor, the `latency_ms` metric | 1.8 | `"1.8"`, `"1.9"` (older versions: `declared_version_below_constructs`) |
+| DRAFT RFC 0011 Part A / RFC 0012: external or schedule triggers, `admit`, `protects`, `closure_scope` | 1.7 | `"1.7"`, `"1.8"`, `"1.9"` (not yet in a released version; `tvl-compile-runtime` refuses them with `unsupported_construct`) |
 
 These are document declarations, not compiled wire-contract versions. For modules without runtime blocks, this lint does not enforce `tvl_version` or the older extension minima; that absence of a diagnostic does not change the versions in which constructs were introduced.
 
@@ -1085,6 +1099,14 @@ the other's monitor (the conjunction pattern): that is not a cycle.
 order and duplicates do not matter. When pack monitors are absorbed under an alias, guards that
 name them are rewritten too.
 
+**Meet and packs.** `tvl-compose --meet` is defined for the runtime sections only (`requirements`, `monitors`,
+`responses`). Every other section of the two modules must be equal as canonical data; otherwise the command stops with
+`meet_incompatible_sections`, naming the differing sections and both operands. Use an overlay to change those sections.
+The meet takes the module name from the first operand and the newest `tvl_version` that either operand states; it writes its requirements, monitors, responses and rules in one canonical order, so that `meet(a, b)` and `meet(b, a)` differ only in names, and a requirement it meets blocks promotion when either operand's does. Every pack given to a command holds in
+the command's result, matched by effective floor key and never by name. On a monitor a pack floor matches, `min_samples` and `max_unresolved_fraction` must equal the floor's value or be left out to inherit it (`floor_min_samples_mismatch`, `floor_max_unresolved_fraction_mismatch`): a larger `min_samples` or a lower fraction would hide the floor's breach verdict. A pack requirement that no pack monitor observes is
+refused with `pack_requirement_unmonitored`. Numbers stay exact in composition: an integer stays an integer, and a number
+written back reads as the same exact value.
+
 **Hosted projection and format.** Hosted projection uses closed enums and tokenized references;
 `backend_v1` is unchanged. The compiler picks the compiled format from the
 projected constructs, in this order: any projected 1.5 construct (persistence or census aggregate) selects format `/3` (`tvl-runtime-contract/3` and `tvl-runtime-local/3`) and version
@@ -1114,7 +1136,7 @@ beside it. Freshness at evaluation can still prevent closure; missing lifecycle 
 Withdrawal before the obligation is decided gives `CANCELLED`; `RECOVERED`, `OVERDUE` and `CANCELLED` are terminal.
 
 **Release gate.** The evaluation harness supplies `monitor_outcomes` in the candidate bundle: `n` resolved
-units, `k` violating among them, optional `u` unresolved and `pl` unplaceable (both default 0). `tvl-ci-gate`
+units, `k` violating among them (at most `n`), and `u` unresolved and `pl` unplaceable, both stated: a count that is not stated is never read as zero. `tvl-ci-gate`
 evaluates a monitor only with `u = pl = 0`; otherwise it returns `UNKNOWN(engine_required)` and maps it to
 `NoDecision`. Zero tolerance also needs the harness's explicit `complete: true`, otherwise `UNKNOWN(incomplete)`.
 That attestation means the evaluation set was fully covered; counts alone do not prove it. The gate joins these
@@ -1135,7 +1157,7 @@ checks each `n` against the Realization's Holdout count (`realization_count_mism
 | compiled contract | `tvl-runtime-contract/1`, `tvl-runtime-contract/2`, `tvl-runtime-contract/3` | `runtime-contract.json`, written by `tvl-compile-runtime`; opaque references only. Schemas: `spec/grammar/tvl-runtime-contract.schema.json` (`/1`), `tvl-runtime-contract-v2.schema.json` (`/2`), `tvl-runtime-contract-v3.schema.json` (`/3`, TVL 1.5). |
 | compiled local form | `tvl-runtime-local/1`, `tvl-runtime-local/2`, `tvl-runtime-local/3` | `runtime-local.json`, customer side. Schemas: `spec/grammar/tvl-runtime-local.schema.json` (`/1`), `tvl-runtime-local-v2.schema.json` (`/2`), `tvl-runtime-local-v3.schema.json` (`/3`, TVL 1.5). |
 | window report | `tvl-runtime-report/1`, `tvl-runtime-report/2` | produced by customer-side monitors. Count reports use `/1` (`spec/grammar/tvl-runtime-report.schema.json`); aggregate reports use `/2` (`tvl-runtime-report-v2.schema.json`, TVL 1.5). |
-| measurement bundle | `monitor_outcomes` | `monitor_outcomes.<promotion monitor name>: { n, k, [u], [pl], [complete] }` (integers >= 0; `complete` boolean) in the bundle given to `tvl-measure-validate` and `tvl-ci-gate`. Schema: `spec/grammar/tvl-measurement.schema.json`. |
+| measurement bundle | `monitor_outcomes` | `monitor_outcomes.<promotion monitor name>: { n, k, u, pl, [complete] }` (integers >= 0, all four required; `complete` boolean, required for a zero-tolerance monitor) in the bundle given to `tvl-measure-validate` and `tvl-ci-gate`. Schema: `spec/grammar/tvl-measurement.schema.json`. |
 
 The `/1` contract and local schemas are frozen at TVL 1.3.0 and require `tvl_version: "1.3"`.
 Previously accepted inputs retain their canonical bytes for the same compiler inputs and toolchain version,
@@ -1182,7 +1204,7 @@ combined with `--token-map` or `--out-dir`.
 Documents without these blocks gain no new diagnostic. An old reader rejects a 1.3 module because the root schema is closed. A tool that meets a 1.3
 construct it does not implement refuses with `unsupported_construct` and names the construct (`requirements`, `monitors`, `responses`, `tvl_pack`,
 `monitor_outcomes` or `runtime_report`); it never ignores or strips it. `tvl-check-structural`, `tvl-check-operational` and `tvl-config-validate` erase the
-three blocks from a module and check the rest; `tvl-ci-gate --policy` refuses any runtime block.
+three blocks from a module and check the rest; `tvl-ci-gate` refuses any runtime block.
 
 ## TVL 1.5: persistence and census aggregates
 
@@ -1305,7 +1327,7 @@ addition is used. These compatibility statements were accepted with RFC 0005 on 
 ## TVL 1.8: Requirements and Realizations
 
 [RFC 0013](../../formalization/rfc-0013-requirements-and-realizations.md) was accepted on 2026-12-07 as TVL 1.8.0.
-Everything here requires `tvl_version: "1.8"`. A module that declares an older version keeps its meaning, its diagnostics
+Everything here requires `tvl_version: "1.8"` or `"1.9"`. A module that declares an older version keeps its meaning, its diagnostics
 and its gate decisions; declaring 1.8 is the opt-in to the realized rule below. The formal definitions are in
 [formal semantics §12.7](../../formalization/tvl-formal-semantics.md) (Definition "Realized" and the minimum-k lemma).
 
@@ -1375,7 +1397,7 @@ monitors:
 **`blocks_promotion`.** An optional boolean on every requirement, default `true`. When `false`, the promotion monitors of the
 requirement are evaluated and reported, and are left out of the promotion join: a `BREACHED` non-blocking
 monitor does not turn `Promote` into `Reject`. `tvl-ci-gate` still shows its verdict, marks it `blocks_promotion: false` in the
-evidence, and lists it under `summary.non_blocking_not_met`. Runtime monitors are unaffected.
+evidence; the requirement table and the monitor's `requirement_verdict` carry the result (there is no separate list of non-blocking monitors, RFC 0014). Runtime monitors are unaffected.
 
 ```yaml
 requirements:
@@ -1545,7 +1567,7 @@ an `aggregate_bound` requirement. New columns: `limit` is the exact declared lim
 one-sided upper bound on the failure rate if every Holdout example passes, rounded up to 0.1 percentage point, at the monitor's
 confidence (0.95 for `zero_tolerance`); `pass_good` and `pass_limit` are the chance that the monitor answers `MET` when the true
 failure rate is the value after `@`: half the limit and the limit for a `rate_bound`, 1 % and 5 % for `zero_tolerance`. The chance
-is computed exactly over the failure counts for which the monitor answers `MET`, so it can never exceed 1 - confidence at the limit.
+is computed exactly over the failure counts for which the monitor answers `MET`. For a `rate_bound`, `pass_limit` never exceeds 1 - confidence. For `zero_tolerance` it has no such bound: the 5 % is only a reference value, and with a small `min_samples` the chance of `MET` at that rate can be large.
 A requirement whose `pass_good` is below 80 % gets one note line. `tvl-ci-gate` prints a table with the same columns for the counts
 it was given (`n`, `k`, `upper_bound`, `lower_bound`, `minimum`, `pass_good`, `pass_limit`, `verdict`) after `Reason:`, and the JSON
 evidence of each promotion monitor carries them as `requirement`, `limit`, `upper_bound`, `lower_bound`, `minimum`, `pass_good`,
@@ -1563,6 +1585,8 @@ examples and 1 failure the bound is 15.4 %: `not_shown`. With 0 failures it is 9
 Three requirements and three Realizations (file `spec/examples/realizations-1.8/01-release-requirements.tvl.yml`). Ids are
 neutral. R1 is an accuracy limit: at most 10 % of examples may fail checker M1, at confidence 0.95. R4 is a safety limit: no
 example may fail checker M4, and its monitor declares `min_samples: 12`. R6 is a cost limit judged at promotion on the Holdout.
+
+`tvl-validate` reports this file with `realization_too_few_examples` for R1 (a Holdout of 14, minimum 29): the file is deliberately too small to pass, so that the verdict `design_too_small` can be shown. `02-release-requirements-realized.tvl.yml` is the same module with a Holdout of 40 examples and 29 tagged for R1.
 
 ```yaml
 tvl:

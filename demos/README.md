@@ -118,7 +118,7 @@ The `mock-cli/` directory contains simulated `tvl` and `tvo` commands that produ
 ./mock-cli/tvl --help
 ./mock-cli/tvl validate examples/spec.tvl.yml
 ./mock-cli/tvl check-sat examples/spec.tvl.yml
-./mock-cli/tvl explain E1002
+./mock-cli/tvl explain empty_domain
 ```
 
 ## Alternative: asciinema

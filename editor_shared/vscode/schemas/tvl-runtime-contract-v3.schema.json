@@ -123,25 +123,25 @@
   "$defs": {
     "Ref": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      "pattern": "^[A-Za-z0-9_-]{1,128}(?!\n)$"
     },
     "Fingerprint": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}(?!\n)$"
     },
     "DecimalString": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?(?!\n)$"
     },
     "SdkVersion": {
       "type": "string",
       "maxLength": 32,
-      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?!\n)$"
     },
     "CodeIdent": {
       "type": "string",
       "maxLength": 128,
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$"
     },
     "HostedDeclarations": {
       "type": "object",
@@ -343,7 +343,7 @@
             },
             {
               "type": "string",
-              "pattern": "^customer:[0-9a-f]{64}$"
+              "pattern": "^customer:[0-9a-f]{64}(?!\n)$"
             }
           ]
         },

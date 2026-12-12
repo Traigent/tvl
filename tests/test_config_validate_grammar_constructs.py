@@ -16,11 +16,11 @@ TVARS = [
     {"name": "m", "type": "enum[str]", "domain": {"set": ["a", "b"]}},
     {"name": "b", "type": "bool", "domain": {"set": [True, False]}},
 ]
-CONFIG = {"assignments": {"x": 2, "m": "a", "b": True}}
+CONFIG = {"module_id": "t.m", "assignments": {"x": 2, "m": "a", "b": True}}
 
 
 def _result(expr):
-    module = {"tvars": TVARS, "constraints": {"structural": [{"expr": expr}]}}
+    module = {"tvl": {"module": "t.m"}, "tvars": TVARS, "constraints": {"structural": [{"expr": expr}]}}
     return validate_configuration(module, CONFIG)
 
 
@@ -40,7 +40,7 @@ def _result(expr):
         ("m in {'a','b'}", True),
         ("m in {'b'}", False),
         ("not (x in {2})", False),
-        ("x >= 1 and (x < 3 or b == true)", True),
+        ("x >= 1 and (x < 3 or b = true)", True),
     ],
 )
 def test_grammar_valid_constructs_are_evaluated(expr, holds):
@@ -50,7 +50,7 @@ def test_grammar_valid_constructs_are_evaluated(expr, holds):
     assert codes == ([] if holds else ["constraint_failed"])
 
 
-@pytest.mark.parametrize("expr", ["x in []", "foo-bar in {1}", "0 <= foo-bar <= 10"])
+@pytest.mark.parametrize("expr", ["x in []", "x in {}", "foo-bar in {1}", "0 <= foo-bar <= 10"])
 def test_non_representable_text_still_fails_closed(expr):
     result = _result(expr)
     assert result["ok"] is False
@@ -58,13 +58,14 @@ def test_non_representable_text_still_fails_closed(expr):
 
 
 def _eval(expr, assignments, tvars=None):
-    module = {"tvars": tvars or TVARS, "constraints": {"structural": [{"expr": expr}]}}
-    return validate_configuration(module, {"assignments": assignments})
+    module = {"tvl": {"module": "t.m"}, "tvars": tvars or TVARS, "constraints": {"structural": [{"expr": expr}]}}
+    return validate_configuration(module, {"module_id": "t.m", "assignments": assignments})
 
 
+# Float TVARs on the unit grid: the bounds below are not integers, so they are not typed for an int.
 YTVARS = [
-    {"name": "x", "type": "int", "domain": {"range": [0, 10]}},
-    {"name": "y", "type": "int", "domain": {"range": [0, 10]}},
+    {"name": "x", "type": "float", "domain": {"range": [0, 10], "resolution": 1}},
+    {"name": "y", "type": "float", "domain": {"range": [0, 10], "resolution": 1}},
 ]
 
 
@@ -78,14 +79,27 @@ YTVARS = [
         ("not (x = y)", {"x": 1, "y": 2}, True),
         ("0 <= x <= 0.999999999999999999", {"x": 1, "y": 0}, False),
         ("0 <= x <= 1.000000000000000001", {"x": 1, "y": 0}, True),
-        ("x > 0.999999999999999999", {"x": 1, "y": 0}, True),
-        ("x < 1.000000000000000001", {"x": 1, "y": 0}, True),
-        ("x <= 0.999999999999999999", {"x": 1, "y": 0}, False),
     ],
 )
 def test_tvar_equality_and_exact_thresholds(expr, assignments, holds):
     result = _eval(expr, assignments, YTVARS)
     assert result["ok"] is holds, result["constraints"]
+
+
+FTVARS = [{"name": "x", "type": "float", "domain": {"range": [0, 10], "resolution": 1}}]
+
+
+@pytest.mark.parametrize(
+    "expr, holds",
+    [
+        ("x > 0.999999999999999999", True),
+        ("x < 1.000000000000000001", True),
+        ("x <= 0.999999999999999999", False),
+    ],
+)
+def test_float_exact_thresholds(expr, holds):
+    # A fractional bound is a type error for an int variable, so these use a float variable.
+    assert _eval(expr, {"x": 1}, FTVARS)["ok"] is holds
 
 
 def test_tvar_equality_compares_retained_lexemes():

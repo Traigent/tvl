@@ -8,9 +8,9 @@ configuration as a tuned, governed artifact that evolves alongside the environme
 ## Design Goals at a Glance
 
 - **Type-safe tuning variables** separate categorical choice from continuous ranges.
-- **Deterministic exports** make generated files (such as `params.yaml`) reproducible in CI.
+- **Reproducible checks**: the reference tools read only the files you give them, so the same files give the same answer in CI. Producing a configuration file such as `params.yaml` is the optimizer's job, not the language's.
 - **Declarative constraints** capture business and safety rules next to the numbers. They are written in typed
-  disjunctive normal form (DNF, an OR of AND-groups of simple conditions), which tools can pass to a SAT/SMT solver
+  disjunctive normal form (DNF, an OR of AND-groups of simple conditions), which `tvl-check-structural` passes to a CP-SAT solver
   (a program that decides whether a set of logical conditions can all be true at once).
 - **Governed promotion** requires statistical evidence before production changes roll out: ε-Pareto dominance (a
   candidate is at least as good on every objective within a tolerance ε and clearly better on at least one) tested at a
@@ -22,8 +22,8 @@ configuration as a tuned, governed artifact that evolves alongside the environme
     The onboarding chatbot is hours away from orientation week. A new model release promises higher quality,
     but GPU latency just doubled. With TVL you keep the declared constraints, tweak temperature and model ranges,
     and rerun your optimizer (here TVO, the TVL Optimizer in the Traigent platform). TVL does not govern how the
-    optimizer searches. It defines the promotion gate: a candidate that breaks a declared constraint, or lacks
-    statistical evidence that it beats the incumbent, is not promoted. No frantic code edits.
+    optimizer searches. It defines the promotion gate: a candidate whose configuration is not valid for the module, including a broken declared constraint, or that lacks
+    statistical evidence that it beats the incumbent, is not promoted by `tvl-ci-gate`. No frantic code edits.
 
 ```mermaid
 timeline

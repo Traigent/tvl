@@ -45,8 +45,9 @@ EXPECT_BY_CHECKER = {
 }
 # Checkers that take the module as an extra first argument (entry key "module").
 NEEDS_MODULE = {"tvl-config-validate", "tvl-measure-validate", "tvl-ci-gate"}
-# Checkers that also take a configuration before the file (entry key "config").
-NEEDS_CONFIG = {"tvl-measure-validate"}
+# Checkers that also take a configuration (entry key "config"): before the file for
+# tvl-measure-validate, as --config for the gate.
+NEEDS_CONFIG = {"tvl-measure-validate", "tvl-ci-gate"}
 # The gate takes the module, then the incumbent's bundle (entry key "incumbent"), then the candidate's.
 NEEDS_INCUMBENT = {"tvl-ci-gate"}
 
@@ -76,7 +77,7 @@ def _json_objects(text: str) -> list[dict]:
 
 def _run(
     checker: str, path: Path, module_file: Path | None = None, config_file: Path | None = None,
-    extra: list[str] | None = None,
+    extra: list[str] | None = None, gate_config: Path | None = None,
 ) -> tuple[int, list[dict]]:
     module, flags = CHECKERS[checker]
     flags = [*flags, *(extra or [])]
@@ -84,8 +85,8 @@ def _run(
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "python"), str(ROOT)])
     targets = [str(f) for f in (module_file, config_file) if f] + [str(path)]
-    if checker == "tvl-ci-gate":  # positional arguments first, then --json
-        targets, flags = targets + flags, []
+    if checker == "tvl-ci-gate":  # positional arguments first, then --config and --json
+        targets, flags = targets + ["--config", str(gate_config), *flags], []
     proc = subprocess.run(
         [sys.executable, "-c", code, *flags, *targets],
         capture_output=True, text=True, env=env, cwd=ROOT, timeout=120,
@@ -99,7 +100,7 @@ def _codes(report: dict) -> set[str]:
     Lint issues, config-validate failures, and the measure-validate lists
     (warnings, promotion-readiness issues, objective and chance issues).
     """
-    keys = ("issues", "failures", "warnings", "promotion_readiness", "operational", "chance")
+    keys = ("issues", "failures", "warnings", "promotion_readiness", "candidate_issues", "operational", "chance")
     lists = [report[k] for k in keys if isinstance(report.get(k), list)]
     items = [i for lst in lists for i in lst if isinstance(i, dict)]
     return {i["code"] for i in items if i.get("code") and i.get("severity") != "info"}
@@ -124,10 +125,13 @@ def test_manifest_entry(entry: dict) -> None:
         module_file = _resolve(entry["module"])
         assert module_file.is_file(), f"manifest names a missing module: {entry['module']}"
     config_file = None
+    gate_config = None
     if checker in NEEDS_CONFIG:
         assert entry.get("config"), f"{checker} needs a 'config' entry"
         config_file = _resolve(entry["config"])
         assert config_file.is_file(), f"manifest names a missing config: {entry['config']}"
+        if checker == "tvl-ci-gate":
+            gate_config, config_file = config_file, None
 
     extra: list[str] = []
     if entry.get("pack"):
@@ -149,7 +153,7 @@ def test_manifest_entry(entry: dict) -> None:
             assert entry.get("token_map"), "tvl-compile-runtime needs a 'token_map' entry"
             extra += ["--token-map", str(_resolve(entry["token_map"])), "--out-dir", str(out / "compiled")]
 
-    code, objs = _run(checker, path, module_file, config_file, extra)
+    code, objs = _run(checker, path, module_file, config_file, extra, gate_config)
     assert objs, "checker produced no JSON"
 
     if checker == "tvl-compose":

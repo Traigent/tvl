@@ -1,0 +1,14 @@
+id: K02
+description: "model == large is a parse error whose message names ="
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: model, type: "enum[str]", domain: [small, large]}
+structural:
+  - "model == large"
+expect:
+  structural: {exit: 2, status: error, code: invalid_structural_expression, message_contains: ["'='"]}
+  validate: {error_codes: [invalid_structural_expression]}
+  configs:
+    - assignments: {model: large}
+      ok: false
+      codes: [invalid_structural_expression]

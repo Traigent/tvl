@@ -89,19 +89,19 @@ def test_tuple_exact_literal_inequality_is_unsat(solver):
 
 
 def test_tuple_exact_literal_equality_is_sat(solver):
-    result = _check(_TUPLE % "==")
+    result = _check(_TUPLE % "=")
     assert result.ok is True
 
 
 def test_tuple_literal_distinct_from_rounded_component(solver):
     # 0.1 (the binary64 neighbour) is NOT the declared 0.100000000000000001.
-    result = _check((_TUPLE % "==").replace("(0.100000000000000001, 1)", "(0.1, 1)"))
+    result = _check((_TUPLE % "=").replace("(0.100000000000000001, 1)", "(0.1, 1)"))
     assert not getattr(result, "undecided", False), _codes(result)
     assert result.ok is False
 
 
 def test_tuple_literal_component_out_of_bounds_is_a_parse_error(solver):
-    text = (_TUPLE % "==").replace("(0.100000000000000001, 1)", "(1e-99999, 1)")
+    text = (_TUPLE % "=").replace("(0.100000000000000001, 1)", "(1e-99999, 1)")
     with pytest.raises(StructuralParseError):
         _check(text)
 
@@ -118,7 +118,7 @@ def test_tuple_float_literal_with_int_component_still_matches(solver):
                 - {set: [1, 2]}
         constraints:
           structural:
-            - expr: "t == (0.25, 2)"
+            - expr: "t = (0.25, 2)"
         """
     )
     assert result.ok is True
@@ -139,7 +139,7 @@ def test_duplicate_enum_members_do_not_allocate_quadratic_pairs(backend):
             "tvars": [
                 {{"name": n, "type": "enum[int]", "domain": [1] * 20_000}} for n in ("a", "b")
             ],
-            "constraints": {{"structural": [{{"expr": "a == b"}}]}},
+            "constraints": {{"structural": [{{"expr": "a = b"}}]}},
         }}
         r = structural_sat.check_structural(module)
         print("OK", r.ok, r.assignment)
@@ -159,7 +159,7 @@ def test_duplicate_members_are_normalised_as_a_set(solver):
           - {name: b, type: "enum[str]", domain: ["y", "x", "x"]}
         constraints:
           structural:
-            - expr: "a == b and a != \\"x\\""
+            - expr: "a = b and a != \\"x\\""
         """
     )
     assert result.ok is True
@@ -176,7 +176,7 @@ def test_pair_table_bound_is_undecided_with_code(monkeypatch):
           - {name: a, type: "enum[int]", domain: [1, 2, 3]}
           - {name: b, type: "enum[int]", domain: [1, 2, 3]}
         constraints:
-          structural: [{expr: "a == b"}]
+          structural: [{expr: "a = b"}]
         """
     )
     assert getattr(result, "undecided", False) is True
@@ -191,7 +191,7 @@ tvars:
     type: bool
     domain: &d [*d]
 constraints:
-  structural: [{expr: "x == true"}]
+  structural: [{expr: "x = true"}]
 '''
 
 
@@ -206,8 +206,13 @@ def test_cyclic_alias_scans_terminate(entry):
         doc = safe_load({_CYCLIC!r})
         if {entry!r} == "check":
             assert _non_finite_issue(doc["tvars"]) is None
-            r = structural_sat.check_structural(doc)
-            print("DONE", r.ok)
+            try:
+                r = structural_sat.check_structural(doc)
+                print("DONE", r.ok)
+            except Exception as exc:
+                # A bool domain listing itself is not a bool value: a clean domain error, no loop.
+                assert type(exc).__name__ == "InvalidDomainError", exc
+                print("DONE rejected")
         else:
             assert _first_non_finite(doc["tvars"]) is None
             lint_module(doc)
@@ -255,7 +260,7 @@ def test_placeholder_prefixed_string_in_explicit_enum_is_decided(solver):
             domain: ["__registry_unresolved_real"]
         constraints:
           structural:
-            - expr: 'x == "__registry_unresolved_real"'
+            - expr: 'x = "__registry_unresolved_real"'
         """
     )
     assert not getattr(result, "undecided", False), _codes(result)
@@ -291,6 +296,7 @@ def test_placeholder_prefixed_string_in_tuple_component_is_decided(solver):
 )
 def test_registry_backed_declarations_stay_unresolved(solver, domain):
     kind = "enum[str]" if "components" not in domain else "tuple[str,int]"
+    expr = 'x != "a"' if "components" not in domain else 'x != ("a", 1)'
     result = _check(
         f"""
         tvars:
@@ -299,7 +305,7 @@ def test_registry_backed_declarations_stay_unresolved(solver, domain):
             domain: {domain}
         constraints:
           structural:
-            - expr: 'x != "a"'
+            - expr: '{expr}'
         """
     )
     assert getattr(result, "undecided", False) is True

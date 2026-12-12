@@ -1,0 +1,15 @@
+case_format: tvl-gate-case/1
+id: P70
+description: a digest followed by a newline is not 64 lowercase hexadecimal characters (the incumbent's too)
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  incumbent.bundle.yml:
+    evaluation:
+      config_digest: "0000000000000000000000000000000000000000000000000000000000000000\n"
+expected:
+  exit_code: 2
+  absent:
+  - decision
+  schema_issue_paths:
+  - evaluation.config_digest

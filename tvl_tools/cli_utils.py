@@ -114,6 +114,15 @@ def load_yaml_safely(path: Path) -> Any:
         raise ValueError(f"Failed to read file: {exc}") from exc
 
 
+def load_tvl_yaml(path: Path) -> Any:
+    """``load_yaml_safely`` for a TVL module or pack: an unknown declared ``tvl_version`` is refused (one shared check)."""
+    from tvl.versions import check_declared_version
+
+    doc = load_yaml_safely(path)
+    check_declared_version(doc)
+    return doc
+
+
 def print_output(
     data: dict[str, Any],
     format_type: str,

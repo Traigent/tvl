@@ -1,7 +1,7 @@
 """Issue #246: the flat config-validate parser splits on ``and``/``or`` outside quotes only.
 
 A quoted string value containing `` and `` or `` or `` followed by comparison-shaped text was
-split into two atoms (``mode != '"x'`` and ``y == '1"'``), silently rewriting the constraint.
+split into two atoms (``mode != '"x'`` and ``y = '1"'``), silently rewriting the constraint.
 """
 
 from __future__ import annotations
@@ -18,14 +18,14 @@ from tvl.constraints import (
 def _module(expr: str) -> dict:
     return {
         "tvars": [
-            {"name": "mode", "type": "enum[str]", "domain": ["x and y == 1", "x or mode != c", "c"]},
+            {"name": "mode", "type": "enum[str]", "domain": ["x and y = 1", "x or mode != c", "c"]},
             {"name": "y", "type": "int", "domain": {"range": [0, 5]}},
         ],
         "constraints": {"structural": [{"expr": expr}]},
     }
 
 
-@pytest.mark.parametrize("value", ["x and y == 1", "x or mode != c", "x AND y == 1"])
+@pytest.mark.parametrize("value", ["x and y = 1", "x or mode != c", "x AND y = 1"])
 def test_quoted_connective_stays_one_atom(value: str) -> None:
     for quote in ('"', "'"):
         text = f"mode != {quote}{value}{quote}"
@@ -35,7 +35,7 @@ def test_quoted_connective_stays_one_atom(value: str) -> None:
 
 
 def test_quoted_and_does_not_reject_a_satisfying_config() -> None:
-    compiled = compile_constraints(_module('mode != "x and y == 1"'))
+    compiled = compile_constraints(_module('mode != "x and y = 1"'))
     assert compiled.parse_issues == []
     result = evaluate_assignment(compiled, {"mode": "c", "y": 1})
     assert result == {"domains": [], "constraints": []}
@@ -50,7 +50,7 @@ def test_quoted_or_does_not_accept_a_violating_config() -> None:
 
 
 def test_unterminated_quote_is_a_parse_issue_not_a_literal() -> None:
-    compiled = compile_constraints(_module('mode != "x and y == 1'))
+    compiled = compile_constraints(_module('mode != "x and y = 1'))
     assert compiled.constraints == []
     assert len(compiled.parse_issues) == 1
 
@@ -58,7 +58,7 @@ def test_unterminated_quote_is_a_parse_issue_not_a_literal() -> None:
 @pytest.mark.parametrize(
     ("text", "value"),
     [
-        ('mode != "a\\" and b" and y == 1', 'a" and b'),
+        ('mode != "a\\" and b" and y = 1', 'a" and b'),
         ('mode != "a\\"b"', 'a"b'),
         ("mode != 'it\\'s'", "it's"),
         ('mode != "back\\\\slash"', "back\\slash"),
@@ -81,11 +81,11 @@ def test_escaped_or_early_closing_quote_is_a_parse_issue(text: str) -> None:
 
 
 def test_unquoted_apostrophe_reports_the_quote_not_an_interval() -> None:
-    compiled = compile_constraints(_module("mode == O'Brien and y >= 1"))
+    compiled = compile_constraints(_module("mode = O'Brien and y >= 1"))
     assert compiled.constraints == []
     [issue] = compiled.parse_issues
     assert issue["code"] != "unsupported_interval"
-    assert "quote" in issue["message"]
+    assert "Unterminated string literal" in issue["message"]
 
 
 def test_config_validate_rejects_the_value_an_escaped_quote_forbids(tmp_path) -> None:
@@ -114,7 +114,7 @@ def test_config_validate_rejects_the_value_an_escaped_quote_forbids(tmp_path) ->
     results = {}
     for value in ('a"b', "c"):
         config = tmp_path / f"config-{len(results)}.yml"
-        config.write_text("assignments:\n  mode: " + ("'a\"b'" if value == 'a"b' else value) + "\n", encoding="utf-8")
+        config.write_text("module_id: example.quotes\nassignments:\n  mode: " + ("'a\"b'" if value == 'a"b' else value) + "\n", encoding="utf-8")
         proc = subprocess.run(
             [sys.executable, "-m", "tvl_tools.tvl_config_validate.cli", str(module), str(config)],
             capture_output=True, text=True, cwd=root, check=False, env=env,
@@ -136,8 +136,8 @@ def test_unquoted_value_with_an_apostrophe_is_a_constraint_parse_error() -> None
     compiled = compile_constraints(_module("mode != don't"))
     assert compiled.constraints == []
     [issue] = compiled.parse_issues
-    assert issue["code"] == "constraint_parse_error"
-    assert "quote" in issue["message"]
+    assert issue["code"] == "invalid_structural_expression"
+    assert "Unterminated string literal" in issue["message"]
 
 
 def test_unquoted_connectives_still_split() -> None:

@@ -7,7 +7,7 @@ run as a Python module, for example `python -m tvl_tools.tvl_validate.cli <spec>
 
 ## Command Cheat Sheet
 
-This sheet describes the TVL 1.5 toolchain.
+This sheet describes the toolchain of TVL 1.9, the current language version.
 
 | Command | What it Checks |
 |---------|----------------|
@@ -16,7 +16,7 @@ This sheet describes the TVL 1.5 toolchain.
 | `tvl-check-structural <spec>` | Satisfiability of the structural constraints: prints a satisfying assignment; or, when none exists (UNSAT, unsatisfiable), an UNSAT core, a set of constraints that cannot all hold together; or an undecided result with an issue code when it cannot decide. |
 | `tvl-check-operational <spec>` | Derived preconditions against `environment.context`, and that declared `exploration.budgets` are well formed: `max_trials` and `max_wallclock_s` positive, `max_spend_usd` at least 0. |
 | `tvl-lint <spec>` | Normative lints (for example missing `min_effect` or duplicate TVARs, the tuned variables a module declares). It reports diagnostics; it does not reformat YAML. |
-| `tvl-ci-gate <module> <incumbent> <candidate>` | Offline promotion gate: compares incumbent and candidate measurement bundles (files of measured results: objective statistics and chance or monitor counts) under the module's promotion policy and prints `Promote`, `Reject`, `NoDecision` or `Error`. |
+| `tvl-ci-gate <module> <incumbent> <candidate> --config <config>` | Offline promotion gate: checks that the candidate's configuration is valid for the module, checks that both bundles name the module's pinned evaluation, then compares incumbent and candidate measurement bundles (files of measured results: objective statistics and chance or monitor counts) under the module's promotion policy and prints `Promote`, `Reject`, `NoDecision` or `Error`. `--config` is required. |
 | `tvl-measure-validate <module> <config> <measurements>` | Checks a configuration and its measurement bundle against the module. |
 | `tvl-config-validate <module> <config>` | Checks a configuration assignment against the module's domains and constraints. |
 | `tvl-compose <overlay>` | Flattens an overlay chain into one module and checks the narrowing rules. An overlay is a file that changes a base module; the narrowing rules refuse the widenings the composer checks, such as adding enum values or raising a budget. Not every change is checked, and a waiver allows removing a clause; see [Overlay narrowing checks](../../../docs/reference/language.md#overlay-narrowing-checks). |
@@ -27,7 +27,7 @@ This sheet describes the TVL 1.5 toolchain.
     One suggested setup: run `tvl-validate` and `tvl-check-structural` on every pull request, and run
     `tvl-ci-gate` before deployment on measurement bundles for the incumbent and the candidate. The gate's decision
     is a statistical test result: it is only as sound as the evidence in the bundles and the assumptions of the
-    tests (see [formal semantics §9](../../../formalization/tvl-formal-semantics.md)).
+    tests. It checks that each bundle names the module's pinned evaluation, and cannot check that the numbers are true (see [formal semantics §9](../../../formalization/tvl-formal-semantics.md)).
 
 ## Tooling Workflow
 
@@ -88,11 +88,11 @@ Operational feasibility failed.
 
 ### CI Gate Summary
 
-`tvl-ci-gate <module> <incumbent> <candidate>` reads the module's objectives and promotion policy and two
-measurement bundles. Text output starts with `Decision: <Promote|Reject|NoDecision|Error>` and a `Reason:` line.
+`tvl-ci-gate <module> <incumbent> <candidate> --config <config>` reads the module's objectives and promotion policy, two
+measurement bundles and the candidate's configuration. Text output starts with `Decision: <Promote|Reject|NoDecision|Error>` and a `Reason:` line.
 For `Promote`, `Reject` and `NoDecision` these are followed by any warnings and an `== Evidence Summary ==` block;
 for `Error` the gate prints only those two lines. If a bundle is not promotion-ready, it prints the readiness issues
-instead. Promotion-ready means the bundle matches the module and carries the evidence the module requires; it says nothing about whether the candidate would win the promotion.
+instead. Promotion-ready means the bundle matches the module and carries the evidence the module requires; it says nothing about whether the candidate would win the promotion. A configuration that is not valid for the module, or a bundle whose `evaluation` block differs from the module's, is refused with a code (`invalid_configuration`, `evidence_mismatch`) and no decision.
 
 The exit code follows the decision: 0 for `Promote`, 2 for `Reject`, `NoDecision`, `Error`, a bundle that is not
 promotion-ready, or any other error.
@@ -110,5 +110,5 @@ Exit 1 is not a defined outcome. See the [error code reference](../../../docs/re
 ## Further Reading
 
 - [Formal semantics](../../../formalization/tvl-formal-semantics.md) — normative for the constructs it covers; its §1.4 (Scope of Formal Guarantees) lists what it leaves out, such as `cvars`, `policies` and `composites`, which the accepted RFCs define.
-- [Accepted RFCs](../../../formalization/) — the design records for TVL 1.1 to 1.5 (RFC 0001–0005).
+- [Accepted RFCs](../../../formalization/) — the design records for the language versions (RFC 0001 to RFC 0015); `formalization/README.md` gives the status of each.
 - [Language reference](../../../docs/reference/language.md) — fields, rules and diagnostics in one place.

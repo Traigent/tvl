@@ -5,6 +5,7 @@ from typing import Any
 
 from tvl.errors import ParseError, SchemaError
 from .schema import validator
+from .versions import check_declared_version
 from .yaml_safe import safe_load
 
 
@@ -26,6 +27,7 @@ def load(path: Path | str) -> dict[str, Any]:
     except Exception as e:  # noqa: BLE001
         raise ParseError(str(e))
 
+    check_declared_version(data)  # first: an unknown version is the first finding, whatever else the document holds
     if is_pack_document(data):
         err = SchemaError("unsupported_construct: tvl_pack")
         err.code = "unsupported_construct"  # type: ignore[attr-defined]

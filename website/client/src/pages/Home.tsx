@@ -250,7 +250,7 @@ export default function Home() {
                 be used for evaluation, which choices are allowed to vary, and
                 which rules must never be violated.{" "}
                 <strong className="text-foreground">
-                  TVL addresses that missing contract layer.
+                  TVL gives that contract layer a written, checkable form.
                 </strong>
                 It gives AI engineers one place to declare the admissible agent
                 space, desired properties, evaluation contract, and evidence

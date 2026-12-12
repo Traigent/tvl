@@ -1,0 +1,19 @@
+case_format: tvl-gate-case/1
+id: P49
+description: an objective the module does not declare
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.bundle.yml:
+    objective_values:
+      extra_metric:
+        mean: 1
+        std: 1
+        n: 5
+expected:
+  exit_code: 2
+  absent:
+  - decision
+  readiness_issues:
+  - code: unknown_evidence_name
+    path: objective_values.extra_metric

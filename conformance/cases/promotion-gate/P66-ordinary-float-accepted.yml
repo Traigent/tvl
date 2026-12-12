@@ -1,0 +1,26 @@
+case_format: tvl-gate-case/1
+id: P66
+description: ordinary numbers (0.1, 1e-3, 1.50) are the values their JSON form gives and are accepted
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    tvars:
+    - name: model
+      type: enum[str]
+      domain: [small, large]
+    - name: retries
+      type: int
+      domain: {range: [0, 5]}
+    - name: x
+      type: float
+      domain: {range: [0.1, 2.0], resolution: 1.0e-3}
+  candidate.config.yml:
+    assignments:
+      x: 1.50
+  candidate.bundle.yml:
+    evaluation:
+      config_digest: '02468c40aa13525722c917b2ba1de717fb688c80b5adb980270188e994d333c7'
+expected:
+  exit_code: 0
+  decision: Promote

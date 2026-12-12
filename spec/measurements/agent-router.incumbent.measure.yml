@@ -1,6 +1,11 @@
 bundle_id: agent-router.incumbent-2024-10-10
 config_id: agent-router.default
 module_id: examples.agent_router
+evaluation:
+  dataset: s3://datasets/multi-agent-tasks/routing-bench.jsonl
+  seed: 2024
+  snapshot_id: "2024-03-01T00:00:00Z"
+  config_digest: "c8e2c10639860fb07110636de80af4ee8748f0a070ce2c5751d3144db0fabed5"
 objective_values:
   task_completion_rate:
     mean: 0.91

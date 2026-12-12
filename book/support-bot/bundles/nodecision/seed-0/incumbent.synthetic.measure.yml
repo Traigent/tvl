@@ -1,8 +1,11 @@
 # SYNTHETIC evidence bundle, written by book/support-bot/evaluate.py from the
 # simulator in bot.py. Not a measurement of any real bot or model.
+# The evaluation block is the evaluator's declaration; the gate cannot verify it.
 bundle_id: support-bot.nodecision.incumbent
 config_id: support-bot.nodecision-incumbent
 module_id: book.support_bot
+evaluation: {dataset: datasets/support-tickets-v1.jsonl, seed: 7, snapshot_id: '2026-10-01T00:00:00Z',
+  config_digest: 2c54fa77220a13489d95aa62ed536e5adeebbc1486b88c2456d58bd3d79c0351}
 objective_values:
   resolution_rate:
     samples: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0]
@@ -15,5 +18,3 @@ objective_values:
     samples: [140.6, 203.8, 147.1, 108.4, 161.2, 194.3, 164.0, 86.6, 152.6, 155.8, 105.2, 186.8, 157.8,
       113.2, 140.2, 85.1]
     paired: true
-summary: {synthetic: true, note: 'SYNTHETIC: produced by the simulator book/support-bot/bot.py on synthetic
-    tickets. Not a measurement of any real bot or model.', seed: 0, split: eval, n_tickets: 16, ticket_ids_sha256: 73ac67767a41eff9}

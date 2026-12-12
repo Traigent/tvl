@@ -85,7 +85,7 @@ Configuration validation failed:
 
 Your team keeps a catalogue of rerankers, the components that re-order search results, and it changes every week. A `callable` type with a <Term id="registry">registry</Term> domain points at the catalogue instead of copying its names into the module.
 
-You pay for this with the formal guarantees. Inside the <Term id="formally-verified-subset">formally verified subset</Term>, the formal semantics defines exactly what your file means, and its theorems can apply: for example, the one that ties a solver's SAT answer to the meaning of your rules (Theorem 8.1). That theorem also needs its own preconditions: float domains aligned to one precision factor (a common multiplier that turns every float value into a whole number), index variables for ranges (a range is encoded as a whole-number position counted from its lower bound in steps of its resolution), and thresholds rounded in the right direction (formal semantics sections 8.3 to 8.5). A registry's values come from outside, when the module is used, and TVL does not define what it means for a component to "implement" the named protocol. So both forms sit outside the subset. The tools still check the file, but those theorems say nothing about it, and the linter warns you (<Ref to="semantics" section="section 1.4">formal semantics</Ref>).
+You pay for this with the formal guarantees. Inside the <Term id="formally-verified-subset">formally verified subset</Term>, the formal semantics defines exactly what your file means, and its theorems can apply: for example, the one that ties a solver's SAT answer to the meaning of your rules (Theorem 8.1). The Lean proofs state a formula-level form of it for a model of the encoder, not for the tools in this repository, and it needs its own preconditions: float domains aligned to one precision factor (a common multiplier that turns every float value into a whole number), index variables for ranges (a range is encoded as a whole-number position counted from its lower bound in steps of its resolution), and thresholds rounded in the right direction (formal semantics sections 8.3 to 8.5). A registry's values come from outside, when the module is used, and TVL does not define what it means for a component to "implement" the named protocol. So both forms sit outside the subset. The tools still check the file, but those theorems say nothing about it, and the linter warns you (<Ref to="semantics" section="section 1.4">formal semantics</Ref>).
 
 <TryIt>
 
@@ -98,8 +98,8 @@ tvl-validate spec/examples/book/ch03/every-type.tvl.yml
 You should see two warnings, both about the registry-backed `reranker`:
 
 ```text
-[unverifiable_registry_domain] tvars.6.domain.registry: TVAR 'reranker' uses a registry domain, which is outside the formally verified subset. SMT encoding soundness (Theorem 8.1) does not apply.
-[unverifiable_callable_type] tvars.6.type: TVAR 'reranker' uses a callable type, which is outside the formally verified subset. Type safety theorems do not apply to callable-typed TVARs.
+[unverifiable_registry_domain] tvars.6.domain.registry: TVAR 'reranker' uses a registry domain, which the Lean proofs do not model. The encoding theorem (Theorem 8.1) does not cover it.
+[unverifiable_callable_type] tvars.6.type: TVAR 'reranker' uses a callable type, which the Lean proofs do not model. Their type soundness result does not cover callable-typed TVARs.
 ```
 
 `tvars.6` is the seventh tuned variable: the tools count from 0. These are warnings about proof coverage, not errors in the file. This version of `tvl-validate` nevertheless exits with status 2 when it reports them.

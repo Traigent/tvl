@@ -5,6 +5,7 @@ from typing import Any
 
 from tvl.lints import lint_module, lint_pack
 from tvl.loader import is_pack_document
+from tvl.versions import check_declared_version
 from tvl.realizations import analyze_realizations, format_report
 from tvl_tools.cli_utils import blocking_issues, add_common_args, format_issue_line, get_format, handle_error, load_yaml_safely, print_output, add_version_arg
 
@@ -49,6 +50,7 @@ def main() -> None:
     try:
         doc = load_yaml_safely(args.file)
         if args.realizations:
+            check_declared_version(doc)  # first, as in every other command
             if not isinstance(doc, dict) or is_pack_document(doc):
                 raise ValueError("--realizations needs a TVL module")
             analysis = analyze_realizations(doc)

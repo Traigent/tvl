@@ -4,29 +4,92 @@
   "title": "TVL Measurement Bundle",
   "type": "object",
   "properties": {
-    "bundle_id": { "type": "string" },
-    "config_id": { "type": "string" },
-    "module_id": { "type": "string" },
+    "bundle_id": {
+      "type": "string"
+    },
+    "config_id": {
+      "type": "string"
+    },
+    "module_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "TVL 1.9 (RFC 0015 2.2): the module this bundle was measured for; the gate refuses a bundle that does not declare it or declares another module (evidence_mismatch)."
+    },
+    "evaluation": {
+      "type": "object",
+      "description": "TVL 1.9 (RFC 0015 2.3): where the numbers say they come from. The producer's declaration, not proof; the gate compares it with the module.",
+      "additionalProperties": false,
+      "properties": {
+        "dataset": {
+          "type": "string"
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "snapshot_id": {
+          "type": "string"
+        },
+        "config_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}(?!\n)$",
+          "description": "Required on the candidate bundle: the SHA-256 of the canonical JSON of the configuration's assignments."
+        }
+      }
+    },
     "objective_values": {
       "type": "object",
       "additionalProperties": {
         "type": "object",
-        "properties": {
-          "samples": {
-            "type": "array",
-            "items": { "type": "number" },
-            "minItems": 1
+        "description": "One objective entry: a closed object of exactly one of two forms, never both (TVL 1.9, RFC 0015 2.4).",
+        "oneOf": [
+          {
+            "title": "samples form",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "samples"
+            ],
+            "properties": {
+              "samples": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 1
+              },
+              "paired": {
+                "type": "boolean",
+                "description": "Read from the candidate entry; needs samples of equal length on both arms."
+              }
+            }
           },
-          "mean": { "type": "number" },
-          "std": { "type": "number", "minimum": 0.0 },
-          "n": { "type": "integer", "minimum": 1 },
-          "paired": { "type": "boolean" }
-        },
-        "anyOf": [
-          { "required": ["samples"] },
-          { "required": ["mean", "std", "n"] }
-        ],
-        "additionalProperties": true
+          {
+            "title": "summary form",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mean",
+              "std",
+              "n"
+            ],
+            "properties": {
+              "mean": {
+                "type": "number"
+              },
+              "std": {
+                "type": "number",
+                "minimum": 0.0
+              },
+              "n": {
+                "type": "integer",
+                "minimum": 2
+              }
+            }
+          }
+        ]
       }
     },
     "chance_outcomes": {
@@ -34,78 +97,88 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
-          "violations": { "type": "integer", "minimum": 0 },
-          "trials": { "type": "integer", "minimum": 1 }
+          "violations": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "trials": {
+            "type": "integer",
+            "minimum": 1
+          }
         },
-        "required": ["violations", "trials"],
-        "additionalProperties": true
+        "required": [
+          "violations",
+          "trials"
+        ],
+        "additionalProperties": false
       }
     },
     "monitor_outcomes": {
       "type": "object",
       "propertyNames": {
-        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?!\n)$"
       },
       "additionalProperties": {
         "oneOf": [
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["n", "k"],
+            "required": [
+              "n",
+              "k",
+          "u",
+          "pl"
+        ],
             "properties": {
-              "n": { "type": "integer", "minimum": 0 },
-              "k": { "type": "integer", "minimum": 0 },
-              "u": { "type": "integer", "minimum": 0 },
-              "pl": { "type": "integer", "minimum": 0 },
-              "complete": { "type": "boolean" }
+              "n": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "k": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "u": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "pl": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "complete": {
+                "type": "boolean"
+              }
             }
           },
           {
             "type": "object",
             "description": "TVL 1.8 (RFC 0013): outcome of a promotion aggregate_bound monitor over the gate set. sum is an exact decimal string; mean compares sum with bound * n. A string that is not a valid exact decimal passes the schema and the gate reports UNKNOWN(aggregate_precision_limit).",
             "additionalProperties": false,
-            "required": ["n", "sum", "complete"],
+            "required": [
+              "n",
+              "sum",
+              "complete"
+            ],
             "properties": {
-              "n": { "type": "integer", "minimum": 0 },
-              "sum": { "type": "string" },
-              "complete": { "type": "boolean" }
+              "n": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sum": {
+                "type": "string"
+              },
+              "complete": {
+                "type": "boolean"
+              }
             }
           }
         ]
       }
-    },
-    "objectives": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "properties": {
-          "observed": { "type": "number" },
-          "delta": { "type": "number" },
-          "p_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-          "lower": { "type": "number" },
-          "upper": { "type": "number" },
-          "metric": { "type": "string" }
-        },
-        "additionalProperties": true
-      }
-    },
-    "chance": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "properties": {
-          "observed": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-          "p_value": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-          "trials": { "type": "integer", "minimum": 1 }
-        },
-        "additionalProperties": true
-      }
-    },
-    "summary": { "type": "object" }
+    }
   },
-  "anyOf": [
-    { "required": ["objective_values"] },
-    { "required": ["objectives"] }
-  ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "required": [
+    "objective_values"
+  ]
 }

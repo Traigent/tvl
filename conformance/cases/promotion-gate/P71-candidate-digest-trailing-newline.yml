@@ -1,0 +1,16 @@
+case_format: tvl-gate-case/1
+id: P71
+description: the candidate's digest followed by a newline is a schema error at step 1, not a digest mismatch at step 2
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.bundle.yml:
+    evaluation:
+      config_digest: "0000000000000000000000000000000000000000000000000000000000000000\n"
+expected:
+  exit_code: 2
+  absent:
+  - decision
+  - code
+  schema_issue_paths:
+  - evaluation.config_digest

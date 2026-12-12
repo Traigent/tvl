@@ -198,7 +198,7 @@ def test_text_schema_error(monkeypatch, capsys, tmp_path) -> None:
 def test_text_structural_parse_error(monkeypatch, capsys, tmp_path) -> None:
     code, out, err = _run(monkeypatch, capsys, str(_write(tmp_path, BAD)))
     assert (code, out) == (2, "")
-    assert err.startswith("Error: invalid structural constraint: ")
+    assert err.startswith("Error: invalid structural constraint (invalid_structural_expression): ")
 
 
 # --- json mode -------------------------------------------------------------- #
@@ -291,6 +291,10 @@ def test_json_structural_parse_error(monkeypatch, capsys, tmp_path) -> None:
     doc = docs[0]
     assert doc["error"].startswith("invalid structural constraint: ")
     doc["error"] = "<e>"
+    # The complete issue list of the module's constraints (the one the linter and the configuration check report).
+    assert [(i["code"], i["constraint_index"], i["path"]) for i in doc.pop("issues")] == [
+        ("invalid_structural_expression", 0, ["constraints", "structural", 0, "when"])
+    ]
     assert doc == {
         "schemaVersion": "1.0",
         "kind": "PhaseResult",
@@ -298,6 +302,7 @@ def test_json_structural_parse_error(monkeypatch, capsys, tmp_path) -> None:
         "ok": False,
         "status": "error",
         "error": "<e>",
+        "code": "invalid_structural_expression",
         "assignment": None,
         "unsat_core": None,
         "repair_candidates": [],
@@ -322,7 +327,7 @@ def _write_reversed(tmp_path: Path) -> Path:
 def test_text_reversed_range_exits_2(monkeypatch, capsys, tmp_path) -> None:
     code, out, err = _run(monkeypatch, capsys, str(_write_reversed(tmp_path)))
     assert (code, out) == (2, "")
-    assert err.startswith("Error: invalid domain: ")
+    assert err.startswith("Error: invalid domain (invalid_domain): ")
     assert "empty" in err and "Traceback" not in err
 
 

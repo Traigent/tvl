@@ -46,12 +46,14 @@ STR_ENUM = [{"name": "m", "type": "enum[str]", "domain": {"set": ["a", "b"]}}]
 
 @pytest.mark.parametrize("op", ["<", "<=", ">", ">="])
 def test_lint_allows_ordering_on_numeric_enums(op):
-    assert "constraint_operator_type_mismatch" not in _codes(_module(NUM_ENUM, [f"t {op} 0.5"]))
-    assert "constraint_operator_type_mismatch" not in _codes(_module(INT_ENUM, [f"k {op} 2"]))
+    assert "constraint_type_mismatch" not in _codes(_module(NUM_ENUM, [f"t {op} 0.5"]))
+    assert "constraint_type_mismatch" not in _codes(_module(INT_ENUM, [f"k {op} 2"]))
 
 
 def test_lint_rejects_ordering_on_string_enum():
-    assert "constraint_operator_type_mismatch" in _codes(_module(STR_ENUM, ["m < 'b'"]))
+    # An ordering takes a number on the right, so a string there is a parse error (tvl.ebnf).
+    assert "invalid_structural_expression" in _codes(_module(STR_ENUM, ["m < 'b'"]))
+    assert "constraint_type_mismatch" in _codes(_module(STR_ENUM, ["m < 2"]))
 
 
 @pytest.mark.parametrize("solver", ["cpsat", "fallback"])
@@ -80,8 +82,8 @@ def test_tuple_int_range_steps_by_one_without_resolution():
 # ---- interval on numeric enums -------------------------------------------------
 
 def test_lint_allows_interval_on_numeric_enum_rejects_string():
-    assert "constraint_operator_type_mismatch" not in _codes(_module(NUM_ENUM, ["0.1 <= t <= 0.9"]))
-    assert "constraint_operator_type_mismatch" in _codes(_module(STR_ENUM, ["1 <= m <= 2"]))
+    assert "constraint_type_mismatch" not in _codes(_module(NUM_ENUM, ["0.1 <= t <= 0.9"]))
+    assert "constraint_type_mismatch" in _codes(_module(STR_ENUM, ["1 <= m <= 2"]))
 
 
 @pytest.mark.parametrize("solver", ["cpsat", "fallback"])

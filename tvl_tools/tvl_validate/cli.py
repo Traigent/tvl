@@ -7,6 +7,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from tvl.lints import lint_module, lint_pack
 from tvl.loader import is_pack_document
+from tvl.versions import check_declared_version
 
 from tvl_tools.cli_utils import (
     add_common_args,
@@ -252,6 +253,7 @@ def main() -> None:
         if not isinstance(doc, dict):
             raise TypeError("TVL module must be a mapping at the top level")
 
+        check_declared_version(doc)  # an unknown version is the first finding, before the schema is read
         is_pack = is_pack_document(doc)
         schema = _load_schema(
             Path(__file__),

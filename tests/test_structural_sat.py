@@ -103,7 +103,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "config == (2, 20)"},
+                {"expr": "config = (2, 20)"},
             ]
         }
 
@@ -128,7 +128,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "config == (3, 10)"},
+                {"expr": "config = (3, 10)"},
             ]
         }
 
@@ -152,7 +152,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "pair == (2, 11)"},
+                {"expr": "pair = (2, 11)"},
             ]
         }
 
@@ -172,7 +172,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "temp == 0.15"},
+                {"expr": "temp = 0.15"},
             ]
         }
 
@@ -191,7 +191,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "temp == 0.5"},
+                {"expr": "temp = 0.5"},
             ]
         }
 
@@ -217,7 +217,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "flags == (true, 2)"},
+                {"expr": "flags = (true, 2)"},
             ]
         }
 
@@ -242,7 +242,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "nested == ((1, 2), 5)"},
+                {"expr": "nested = ((1, 2), 5)"},
             ]
         }
 
@@ -267,7 +267,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "mixed == (0.2, 20)"},
+                {"expr": "mixed = (0.2, 20)"},
             ]
         }
 
@@ -310,7 +310,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": 'cfg == ("true", 1)'},
+                {"expr": 'cfg = ("true", 1)'},
             ]
         }
 
@@ -335,7 +335,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": 'cfg == ("1", "b")'},
+                {"expr": 'cfg = ("1", "b")'},
             ]
         }
 
@@ -360,7 +360,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": 'cfg == ("a,b", 1)'},
+                {"expr": 'cfg = ("a,b", 1)'},
             ]
         }
 
@@ -385,7 +385,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": 'cfg == ("a\\"b", 1)'},
+                {"expr": 'cfg = ("a\\"b", 1)'},
             ]
         }
 
@@ -410,7 +410,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": 'cfg == ("a\\\\b", 1)'},
+                {"expr": 'cfg = ("a\\\\b", 1)'},
             ]
         }
 
@@ -440,7 +440,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": "cfg == ((2, 10), 5)"},
+                {"expr": "cfg = ((2, 10), 5)"},
             ]
         }
 
@@ -450,7 +450,7 @@ class StructuralSatTests(unittest.TestCase):
 
     def test_tuple_registry_component_placeholder_value(self) -> None:
         """An atom over a registry-backed (unresolved) component is undecided, never decided
-        from the placeholder values (review 3: `m == 'gpt-4'` on a registry enum was UNSAT)."""
+        from the placeholder values (review 3: `m = 'gpt-4'` on a registry enum was UNSAT)."""
         doc = _base_module()
         doc["tvars"] = [
             {
@@ -466,7 +466,7 @@ class StructuralSatTests(unittest.TestCase):
         ]
         doc["constraints"] = {
             "structural": [
-                {"expr": 'cfg == ("__registry_unresolved_0__", 1)'},
+                {"expr": 'cfg = ("__registry_unresolved_0__", 1)'},
             ]
         }
 
@@ -512,35 +512,25 @@ class MalformedStructuralConstraintTests(unittest.TestCase):
 
 
 class PartialOverlapShapeTests(unittest.TestCase):
-    """Round-2 review (issue #15): a {when, expr} or {then, expr} entry (one
-    side of when/then plus expr, no unrecognised key) matches the grammar's
-    ``oneOf({when,then} | {expr})`` via the ``{expr}`` branch alone
-    (``required: [expr]``), so it is schema-valid and must be accepted — but
-    only ``expr`` may be enforced against the SAT model. Before this PR,
-    ``build_structural_model`` silently dropped the entry (neither branch
-    matched: ``when_expr is not None`` was true but ``then_expr`` was
-    missing, so the old code took a ``continue``), so the declared `expr`
-    was never enforced. This asserts the enforced behaviour, not just that
-    parsing doesn't raise.
-    """
+    """A constraint is exactly ``{expr}`` or ``{when, then}`` (RFC 0015 2.7). A ``when`` or a ``then`` beside an
+    ``expr`` is refused, not ignored: the solver names the shape, as the schema, the linter and the
+    configuration checker do."""
 
-    def test_when_expr_shape_enforces_expr_not_when(self) -> None:
+    def test_when_expr_shape_is_refused(self) -> None:
         doc = _base_module()
         doc["tvars"] = [{"name": "x", "type": "int", "domain": {"range": [0, 2]}}]
-        # `when` is satisfiable for every value in the domain; `expr` is not.
-        # If `expr` is enforced (post-fix), this must be UNSAT. If the entry
-        # is silently dropped (pre-fix), it is trivially SAT.
         doc["constraints"] = {"structural": [{"when": "x >= 0", "expr": "x > 5"}]}
-        result = check_structural(doc)
-        self.assertFalse(result.ok)
+        with self.assertRaises(StructuralParseError) as raised:
+            check_structural(doc)
+        self.assertEqual(raised.exception.issues[0]["code"], "malformed_structural_constraint")
 
-    def test_then_expr_shape_enforces_expr_not_then(self) -> None:
+    def test_then_expr_shape_is_refused(self) -> None:
         doc = _base_module()
         doc["tvars"] = [{"name": "x", "type": "int", "domain": {"range": [0, 2]}}]
-        # `then` is satisfiable for every value in the domain; `expr` is not.
         doc["constraints"] = {"structural": [{"then": "x >= 0", "expr": "x > 5"}]}
-        result = check_structural(doc)
-        self.assertFalse(result.ok)
+        with self.assertRaises(StructuralParseError) as raised:
+            check_structural(doc)
+        self.assertEqual(raised.exception.issues[0]["code"], "malformed_structural_constraint")
 
 
 if __name__ == "__main__":
@@ -556,7 +546,7 @@ class BareNumericListDomainTests(unittest.TestCase):
             {"name": "a", "type": dtype, "domain": a},
             {"name": "b", "type": dtype, "domain": b},
         ]
-        doc["constraints"] = {"structural": [{"expr": "a == b"}]}
+        doc["constraints"] = {"structural": [{"expr": "a = b"}]}
         return doc
 
     def _run(self, doc, backend):

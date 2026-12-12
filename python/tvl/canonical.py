@@ -47,13 +47,13 @@ DEPLOY_BY_RANK = {0: "if_promoted", 1: "never"}
 
 
 # Lexical types of RFC 0003 §4.2.1 (public; shared with evaluator profiles).
-REF_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+REF_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\Z")
 
 
-HOSTED_CHECKER_RE = re.compile(r"^customer:[0-9a-f]{64}$")
+HOSTED_CHECKER_RE = re.compile(r"^customer:[0-9a-f]{64}\Z")
 
 
-DECIMAL_STR_RE = re.compile(r"^(0|[1-9][0-9]*)(\.[0-9]*[1-9])?$")
+DECIMAL_STR_RE = re.compile(r"^(0|[1-9][0-9]*)(\.[0-9]*[1-9])?\Z")
 
 
 class RuntimeClosedError(TVLError):

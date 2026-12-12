@@ -38,7 +38,7 @@ For OPAL declarative-core mechanization (assignment vs. `in`, `given`, callable 
 
 ## File Structure
 
-Line counts are `wc -l` on 2026-10-24. Theorem and lemma numbers in the comments are the
+Line counts are `wc -l` on 2026-12-12. Theorem and lemma numbers in the comments are the
 original paper's (see **Numbering** above).
 
 ```
@@ -51,7 +51,9 @@ proofs/
     ├── Basic.lean          # Core definitions (162 lines)
     ├── Types.lean          # Type system formalization (133 lines)
     ├── TypeSoundness.lean  # Theorem 4.2 (194 lines)
-    ├── SMTEncoding.lean    # SMT (satisfiability modulo theories) encoding: Lemma 5.4, Theorem 5.6 (1988 lines)
+    ├── SMTEncoding.lean    # SMT (satisfiability modulo theories) encoding: Lemma 5.4, Theorem 5.6 (2082 lines)
+    ├── SMTWitness.lean     # a concrete decoder that meets the SMT theorems' hypotheses, and examples applying them (221 lines)
+    ├── HypothesisInstances.lean  # examples that the other hypothesis-taking theorems can be applied (85 lines)
     ├── Dominance.lean      # Lemma 6.18 (119 lines)
     ├── OPALCore.lean       # OPAL declarative core (929 lines; see OPALCORE_README.md)
     ├── Gate.lean           # Promotion decision join (84 lines; see Runtime (TVL 1.3))
@@ -290,15 +292,41 @@ private lemma le_div_imp_mul_le (k m n : Nat) (hn : n > 0) (h : k ≤ m / n) :
     k * n ≤ m
 ```
 
-### SMT Encoding Soundness (Theorem 5.6, paper numbering; formal semantics Theorem 8.1, formula-level) - **PROVEN under the hypotheses below** ✓
+### SMT Encoding Soundness (Theorem 5.6, paper numbering; formal semantics Theorem 8.1, formula-level) - **PROVEN, conditional on a well-formed decoder (hypotheses below)**
 
 Formal semantics: a formula-level form of Theorem 8.1. Values and thresholds are taken as
 already scaled, and the §8.3 domain assertions are not modelled.
 
-**Statement**: if encoding φ succeeds (`encodeFormula φ P idx = some ψ`), the decoder is
-well formed (`WellFormedDecode`), the model m assigns every variable of φ (`ModelDefinedOn m φ`)
-and the decoder gives an integer value to every variable used in a comparison
-(`FormulaNumericInvariant`), then
+**What this theorem is and is not.** It is a statement about the Lean model of the encoder
+(`encodeFormula`) and an arbitrary decoder that satisfies the hypotheses. It says nothing
+about the Python encoder, and it does not prove precision alignment (`DomainPrecisionAligned`
+is defined and never used) or Lemma 8.1.
+
+**Earlier version of this theorem was vacuous (finding F-001, 2026-12 review; repaired).**
+Its hypothesis `WellFormedDecode` compared a decoded value with a constant of any type, so
+`true` and `1` (both encoded as the SMT integer 1) forced `decode x 1` to equal two different
+values: no decoder satisfied it, and the theorem and `satisfiability_preservation` applied to
+nothing. The hypothesis is now indexed by a typing context `Γ`: the equality correspondence
+constrains `decode x n` only against constants whose type is the element type of `Γ x`. The
+theorem also takes `FormulaWellTyped Γ φ`, so every atom's constant has that type.
+`TVL/SMTWitness.lean` builds a concrete module (a boolean, a boolean with the one-value domain
+{true}, an integer, a float grid and an enum), a decoder, a proof `SMTWitness.wellFormed`
+that it satisfies `WellFormedDecode Γ`, and applies both theorems to it
+(`SMTWitness.soundness_applies`, `SMTWitness.satisfiability_applies`), so a regression to an
+unsatisfiable hypothesis fails the build. The witness decoder is a total mathematical function
+(it returns a junk integer for invalid boolean or enum codes); it shows the hypotheses can be
+met and is not evidence about the Python decoder or encoder. The unused `_encode_val`,
+`_roundtrip` and `_idx_bij` hypotheses of the old statement were dropped from
+`smt_encoding_soundness` (dropping unused hypotheses only strengthens it; `_idx_bij` is also
+dropped from `satisfiability_preservation`). The old unrestricted roundtrip is not shown
+unsatisfiable by itself (the encoder was arbitrary); it is incompatible together with the
+type-indexed equality correspondence and numeric preservation, so it is restated, restricted to
+declared domain values, in `satisfiability_preservation`.
+
+**Statement**: if encoding φ succeeds (`encodeFormula φ P idx = some ψ`), φ is well typed under
+Γ (`FormulaWellTyped Γ φ`), the decoder is well formed relative to Γ (`WellFormedDecode Γ`), the
+model m assigns every variable of φ (`ModelDefinedOn m φ`) and the decoder gives an integer
+value to every variable used in a comparison (`FormulaNumericInvariant`), then
 ```
 evalSMT ψ m = some true ⟺ ⟦φ⟧(decode(m)) = true
 ```
@@ -308,14 +336,13 @@ evalSMT ψ m = some true ⟺ ⟦φ⟧(decode(m)) = true
 theorem smt_encoding_soundness
     (φ : Formula) (P : PrecisionFactor) (_hP : P > 0)
     (idx : Val → Option Nat)
-    (_idx_bij : ∀ v₁ v₂, idx v₁ = idx v₂ → idx v₁ ≠ none → v₁ = v₂)
+    (Γ : Context)
     (m : SMTModel)
     (decode_val : SMTVar → SMTVal → Option Val)
-    (hwf : WellFormedDecode decode_val idx)
+    (hwf : WellFormedDecode Γ decode_val idx)
     (hmodel : ModelDefinedOn m φ)
     (hinv : FormulaNumericInvariant decode_val φ)
-    (_encode_val : VarName → Val → Option SMTVal)
-    (_roundtrip : ∀ x v, (do let n ← _encode_val x v; decode_val x n) = some v)
+    (hty : FormulaWellTyped Γ φ)
     (ψ : SMTFormula)
     (henc : encodeFormula φ P idx = some ψ) :
     evalSMT ψ m = some true ↔
@@ -325,12 +352,21 @@ theorem smt_encoding_soundness
 **WellFormedDecode structure**:
 
 ```lean
-structure WellFormedDecode (decode_val : SMTVar → SMTVal → Option Val)
+structure WellFormedDecode (Γ : Context) (decode_val : SMTVar → SMTVal → Option Val)
     (idx : Val → Option Nat) where
   definedness : DecodeDefinedness decode_val
   numeric : NumericDecodePreservation decode_val
-  equality : EqualityDecodeCorrespondence decode_val idx
+  equality : EqualityDecodeCorrespondence Γ decode_val idx
+
+def EqualityDecodeCorrespondence (Γ : Context) (decode_val : SMTVar → SMTVal → Option Val)
+    (idx : Val → Option Nat) : Prop :=
+  ∀ x τ n v i cv, Γ x = some τ → HasValType v (elemType τ) →
+    encodeValForAtom v idx = some i → decode_val x n = some cv → (cv == v) = (n == i)
 ```
+
+The hypotheses are satisfiable together (see `SMTWitness.wellFormed`); the old untyped form is
+shown unsatisfiable for that decoder by `SMTWitness.untyped_equality_refuted`. Axioms used by the
+two theorems (`#print axioms`): `propext`, `Classical.choice`, `Quot.sound` only.
 
 **ModelDefinedOn precondition**:
 
@@ -365,7 +401,7 @@ decoder returns for that variable has an integer representation.
 
 - **Induction on φ**: All 5 cases (atom, and, or, not, impl) fully addressed
 - **Boolean connectives (and, or, not, impl)**: ✓ Fully proven using definedness lemmas
-- **Equality atoms (eq, neq)**: ✓ Proven using `EqualityDecodeCorrespondence`
+- **Equality atoms (eq, neq)**: ✓ Proven using `EqualityDecodeCorrespondence` at the atom's own type
 - **Comparison atoms (geq, leq)**: ✓ Proven using `NumericDecodePreservation`
 - **Membership atoms (mem)**:
   - ✓ Empty list `[]`: Proven (encodes to `ff`, trivially false)
@@ -390,28 +426,58 @@ decoder returns for that variable has an integer representation.
 model has no value for x, while TVL `x ∈ []` is then undefined. The `ModelDefinedOn` hypothesis
 excludes this case.
 
-### Satisfiability Preservation (Corollary) - **FULLY PROVEN** ✓
+### Satisfiability Preservation (Corollary) - **PROVEN, conditional on a well-formed decoder and on the domain hypotheses below**
 
 **Statement**:
 
 ```
-(∃ c ∈ Config: ⟦φ⟧(c) = true) ⟺ SAT(encode(φ))
+(∃ c, ConfigInDomainOn inDom φ c ∧ ⟦φ⟧(c) = true)
+  ⟺ (∃ m, ModelDefinedOn m φ ∧ ModelInDomainOn inDom decode φ m ∧ ⟦encode(φ)⟧(m) = true)
 ```
+
+Both sides are restricted to the declared domains of the variables of φ. The right side is not "SAT(encode(φ))" of
+the bare formula: without the domain restriction, a model outside the declared domains can satisfy the encoded
+formula while no configuration does (for a variable declared `{true}` and `φ = (b1 = false)`, the raw encoded
+formula is satisfiable at `b1 = 0` and the domain-restricted side is not).
 
 Formal semantics: Corollary 8.1, in the same formula-level form.
 
-The Lean theorem `satisfiability_preservation` states
-`(∃ c, evalFormula φ c = some true) ↔ (∃ m, ModelDefinedOn m φ ∧ evalSMT ψ m = some true)`,
-under the decoder hypotheses above plus an encoder `encode_val` that is total and round-trips
-through `decode_val`.
+The Lean theorem `satisfiability_preservation` states, for a typing context `Γ` and a per-variable
+domain predicate `inDom` (the declared domains, used on the variables of φ),
+`(∃ c, ConfigInDomainOn inDom φ c ∧ evalFormula φ c = some true) ↔
+(∃ m, ModelDefinedOn m φ ∧ ModelInDomainOn inDom decode_val φ m ∧ evalSMT ψ m = some true)`,
+under the decoder hypotheses above (`WellFormedDecode Γ`, `FormulaWellTyped Γ φ`) plus an encoder
+`encode_val` that is total on domain values and round-trips through `decode_val` on domain values
+(`DomainRoundtrip`). Both sides are restricted to the declared domains on every variable occurring in
+the formula (`ConfigInDomainOn`, `ModelInDomainOn` constrain no other variable). `ModelInDomainOn`
+(the SMT model decodes into the declared domain on those variables) is how the §8.3 domain assertions enter: they are a hypothesis on
+the model, not SMT formulas that the Lean encoder produces. The earlier statement quantified over
+all configurations and required the roundtrip on every value. That roundtrip is not shown
+unsatisfiable by itself (the encoder was arbitrary), but it is incompatible with the type-indexed
+equality correspondence and numeric preservation taken together; the statement is replaced, not kept
+beside the new one.
 
 **Proof Status**:
 
 - **Backward direction**: ✓ Proven using `smt_encoding_soundness`
 - **Forward direction**: ✓ Proven using `decode_encode_config_agree` and `evalFormula_ext`
+- **Non-vacuity**: `SMTWitness.satisfiability_applies` applies it to the example module.
 
-**Lines of Code**: 1988
+**Lines of Code**: 2082 (`SMTEncoding.lean`, `wc -l`, 2026-12-12)
 **Sorry Terms**: 0
+
+### Other theorems with hypotheses: do the hypotheses have instances?
+
+`TVL/HypothesisInstances.lean` applies each of the following to concrete arguments, so their
+hypotheses are met by at least one instance (checked by `lake build`):
+`type_soundness`, `normalized_diff_composition`, `tail_mono_p`, `upper_mono_count`,
+`lower_mono_count`, `binomial_good_window`, `binomial_bad_window`, `bad_lower_bound`,
+`horizon_false_alarm`, `backend_profile_roundtrip`. `conservative_extension`,
+`structural_projection`, `promotion_refinement`, `join_empty`, `join_promote_iff` and
+`severity_meet_glb` carry no hypothesis bundle. `no_promotion_monitors` needs the monitor list to be
+empty (`m.promotionMonitors = []`); no `example` checks it. `reject_dominates` has two conditions on the legacy decision; no `example` checks that they can be met.
+`compose_partial_statement` and `compiled_contract_correct_statement` are `def : Prop` targets that
+nothing proves or applies.
 
 ---
 
@@ -422,7 +488,7 @@ through `decode_val`.
 | Type Soundness | 4.2 | Theorem 4.1 | ✓ Complete | 0 | Requires `ConfigRespectsContext` |
 | ε-Composition | 6.18 | Lemma 9.2 | ✓ Complete | 0 | `normalized_diff_composition` proven |
 | Rounding Soundness | 5.4 | none (Lemma 8.1 is the scaled form, not mechanized) | ✓ Complete | 0 | Natural-number ceiling division |
-| SMT Encoding | 5.6 | Theorem 8.1, formula-level | ✓ Complete | 0 | Requires the decoder, model and encoding hypotheses |
+| SMT Encoding | 5.6 | Theorem 8.1, formula-level | ✓ Complete, conditional | 0 | Requires a decoder well formed relative to Γ, a well-typed formula, and the model and encoding hypotheses; instance in `TVL/SMTWitness.lean` |
 | Val.beq_comm | Helper | | ✓ Complete | 0 | Tuple/list recursion discharged |
 | Satisfiability | Cor. | Corollary 8.1, formula-level | ✓ Complete | 0 | Both directions fully proven |
 
@@ -533,14 +599,20 @@ non-tuple TVARs, and the four connectives):
 - **Rounding Soundness (Lemma 5.4)**: the natural-number ceiling-division identity
   `v · P ≥ n ⟺ v ≥ ⌈n/P⌉`; the semantics' scaled form `v ≥ n ⟺ v · P ≥ ⌈n · P⌉` (Lemma 8.1) is not mechanized
 - **QF-LIA Encoding Soundness (Theorem 5.6)**: SMT truth of the encoded formula matches TVL truth
-  under the decoded model, given the decoder, model-totality, numeric-invariant and successful-encoding
-  hypotheses of Section 5, with values and thresholds already scaled
+  under the decoded model, given a typing context Γ, a well-typed formula, a decoder that is well formed
+  relative to Γ, and the model-totality, numeric-invariant and successful-encoding hypotheses of
+  Section 5, with values and thresholds already scaled. The hypotheses are met by the example decoder
+  in `TVL/SMTWitness.lean`; it proves nothing about the Python encoder
 
 These core files contain no `sorry` terms.
 
-**Lines of core proof code**: 2596 (`Basic`, `Types`, `TypeSoundness`, `SMTEncoding`, `Dominance`;
-`wc -l`, 2026-10-24; the whole `proofs/` library, excluding Mathlib, is 4808 lines)
-**Theorems proven**: 5 (Type Soundness, ε-Composition, Rounding Soundness, SMT Encoding, Satisfiability)
+**Lines of core proof code** (dated snapshot, 2026-12-12): 2690 (`Basic`, `Types`, `TypeSoundness`,
+`SMTEncoding`, `Dominance`; `wc -l`); the whole `proofs/` library, excluding Mathlib, is 6430 lines
+(`find proofs -name '*.lean' -not -path '*/.lake/*' | xargs wc -l`).
+**Headline core theorems**: 5 (Type Soundness, ε-Composition, Rounding Soundness, SMT Encoding,
+Satisfiability). The library as a whole has 196 `theorem`/`lemma` declarations (same snapshot; count
+with `grep -cE '^\s*(private |protected )?(theorem|lemma)\b'` over the same files); the per-module
+tables below list the declarations that carry a classification.
 
 ---
 
@@ -603,8 +675,9 @@ Each entry uses exactly one class. A helper's class concerns only its own statem
 | `absent_deploy` | `TVL/Runtime/Declarations.lean` | BY-CONSTRUCTION |  |
 | `conservative_extension` | `TVL/Runtime/Extension.lean` | BY-CONSTRUCTION | Empty-runtime embedding preserves the semantic product model and gate join. |
 | `no_promotion_monitors` | `TVL/Runtime/Extension.lean` | BY-CONSTRUCTION |  |
-| `structural_projection` | `TVL/Runtime/Extension.lean` | BY-CONSTRUCTION | Stored legacy fields are projected unchanged. Runtime spelling exclusion from source Γ/generated variables is not modeled or proved. |
+| `structural_projection` | `TVL/Runtime/Extension.lean` | BY-CONSTRUCTION | Only identities between the stored legacy fields of an extended module and their projection, true by construction; it does not relate source-level extended-module semantics to erasure. Theorem 12.2 also states that runtime names do not occur in Γ or the generated variables; that part is not modeled and not proved by Lean (`RuntimeName` is a separate Lean type, so no `VarName` is a `RuntimeName`, which is not a statement about source spellings). |
 | `promotion_refinement` | `TVL/Runtime/Extension.lean` | SUBSTANTIVE |  |
+| `reject_dominates` | `TVL/Runtime/Extension.lean` | BY-CONSTRUCTION | Rejection clause of Theorem 12.3: a legacy `reject` or a breached monitor gives `reject` unless the legacy decision is `error`, which takes precedence. True because `joinMonitors` is defined that way. |
 
 ### Scope and remaining gaps
 

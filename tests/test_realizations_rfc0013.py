@@ -451,7 +451,7 @@ def _gate(doc, version):
     return [i["code"] for i in issues_of(doc)]
 
 
-@pytest.mark.parametrize("version", ["1.3", "1.4", "1.5", "1.7"])
+@pytest.mark.parametrize("version", ["1.3", "1.4", "1.5", "1.6", "1.7"])
 def test_realizations_below_1_8_give_the_version_diagnostic(version):
     codes = _gate(realized_doc(), version)
     assert "declared_version_below_constructs" in codes

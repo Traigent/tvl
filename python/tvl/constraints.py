@@ -1,42 +1,22 @@
 from __future__ import annotations
 
 import math
-import operator
-import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Container, Dict, Iterable, List, Mapping, Optional, Sequence
 
 try:  # pragma: no cover - optional dependency
     from ortools.sat.python import cp_model  # type: ignore
 except ModuleNotFoundError:  # pragma: no cover - fallback path
     cp_model = None  # type: ignore
 
-from .model import Domain, ExactLiteralLimitError, _exact, exact_number_or_none, extract_domains, flatten_assignments
+from .versions import check_declared_version
+from .model import Domain, _exact, extract_domains, flatten_assignments, is_plain_number
+from .structural_parser import DNF, StructuralParseError, _literal_from_ast
+from .constraint_analysis import analyse_formula, analyse_structural, structural_section
+from .constraint_typing import variable_types
+from .structural_sat import Condition, _evaluate_condition, _expand_dnf, _integrate_literal
 
-
-_OR_SPLIT = re.compile(r"\s+or\s+", re.IGNORECASE)
-_AND_SPLIT = re.compile(r"\s+and\s+", re.IGNORECASE)
-
-# Normative TVAR identifier per spec/grammar/tvl.ebnf:252 and
-# spec/grammar/tvl.schema.json:243 — must start with a letter/underscore and
-# may only contain [A-Za-z0-9_], dotted-path separated. NO leading digit/'.'/'-'
-# and NO mid-ident hyphen (issue #51). Group 1 of _LITERAL_RE is tightened to
-# this pattern so config-validate agrees with structural_parser and the grammar.
-_IDENT_PATTERN = r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
-_IDENT_RE = re.compile(rf"^{_IDENT_PATTERN}$")
-# Operator alternation lists '==' before '=' so 'a == 1' matches the two-char
-# equality operator instead of the parser matching a bare '=' and leaving a
-# residual '= 1' in the value (issue #37). Group 1 stays _IDENT_PATTERN — the
-# #51 hardening — this only widens the *operator* set, never the identifier
-# set; a hyphenated/illegal identifier is rejected before the operator is
-# even considered (see test_hardened_identifier_regex_* in
-# tests/test_constraints_fail_open_regression.py).
-_LITERAL_RE = re.compile(rf"^\s*({_IDENT_PATTERN})\s*(<=|>=|!=|==|=|<|>)\s*(.+?)\s*$")
-# Permissive lexer retained only to produce a precise "illegal identifier"
-# diagnostic when the strict pattern rejects an atom that the old regex accepted.
-_PERMISSIVE_LITERAL_RE = re.compile(r"^\s*([A-Za-z0-9_.\-]+)\s*(<=|>=|!=|==|=|<|>)\s*(.+?)\s*$")
-_COMPARISON_OP_RE = re.compile(r"(<=|>=|!=|==|=|<|>)")
 
 _TRUE_COUNTER = 0
 
@@ -69,9 +49,13 @@ class Atom:
 
 @dataclass
 class StructuralConstraint:
-    antecedent: List[List[Atom]]  # DNF (antecedent == [[]] → True)
-    consequent: List[List[Atom]]  # DNF
+    antecedent: Optional[List[List[Atom]]]  # DNF (antecedent == [[]] → True); None when its expansion is too large
+    consequent: Optional[List[List[Atom]]]  # DNF; None when its expansion is too large
     raw: Any
+    # The syntax trees the configuration checker evaluates directly, with no normal form: ``guard`` is
+    # the ``when`` tree (None for an ``expr``), ``body`` the ``then`` or ``expr`` tree.
+    guard: Any = None
+    body: Any = None
 
 
 @dataclass
@@ -82,350 +66,79 @@ class CompiledConstraints:
     # as issues so callers fail *closed* — an unparseable constraint must not be
     # silently dropped (which would be fail-open, issues #49/#51).
     parse_issues: List[Dict[str, Any]] = field(default_factory=list)
-
-
-def _split_top_level_implication(text: str) -> Optional[tuple[str, str]]:
-    """Split ``A => B`` on the first top-level ``=>`` (paren-balanced, outside
-    quotes). Returns ``None`` when there is no top-level implication.
-
-    This lets an ``expr`` form carry the ``=>`` sugar (tvl.ebnf:216) and have its
-    consequent actually enforced, instead of the whole ``=>`` clause being
-    swallowed into a single atom's value (issue #49)."""
-    depth = 0
-    quote: Optional[str] = None
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if quote is not None:
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-            i += 1
-            continue
-        if ch in "\"'":
-            quote = ch
-        elif ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-        elif depth == 0 and text.startswith("=>", i):
-            return text[:i], text[i + 2:]
-        i += 1
-    return None
-
-
-def _split_outside_quotes(pattern: re.Pattern[str], text: str) -> list[str]:
-    """``pattern.split(text)``, ignoring matches inside a quoted string (issue #246).
-
-    Quotes and backslash escapes are scanned as in :func:`_split_top_level_implication`,
-    so a value such as ``"x and y == 1"`` is never split into two atoms."""
-    quoted = [False] * len(text)
-    quote: str | None = None
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if quote is not None:
-            quoted[i] = True
-            if ch == "\\":
-                if i + 1 < len(text):
-                    quoted[i + 1] = True
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-        elif ch in "\"'":
-            quote = ch
-            quoted[i] = True
-        i += 1
-    parts: list[str] = []
-    start = 0
-    for match in pattern.finditer(text):
-        if quoted[match.start()]:
-            continue
-        parts.append(text[start:match.start()])
-        start = match.end()
-    parts.append(text[start:])
-    return parts
+    # ``Gamma`` of the module, which tells a bare word that names a TVAR from a string.
+    variables: Mapping[str, Any] = field(default_factory=dict)
 
 
 def compile_constraints(module: Dict[str, Any]) -> CompiledConstraints:
+    check_declared_version(module)
     domains = extract_domains(module.get("tvars", {}))
-    tvar_names = frozenset(domains)
+    variables = variable_types(module.get("tvars", {}))
+    cvar_names = {
+        d["name"] for d in (module.get("cvars") or []) if isinstance(d, dict) and isinstance(d.get("name"), str)
+    }
 
-    constraints_section = module.get("constraints", {}) or {}
-    structural = constraints_section.get("structural") or []
-
+    # The one reading of the constraints (tvl.constraint_analysis): the issues are the list the
+    # linter and the structural solver report too; a constraint with an issue is not compiled.
+    analysis = analyse_structural(structural_section(module), variables, cvar_names)
     compiled: List[StructuralConstraint] = []
-    parse_issues: List[Dict[str, Any]] = []
-    for idx, entry in enumerate(structural):
+    parse_issues: List[Dict[str, Any]] = [{**issue, "raw": analysis.entries[issue["constraint_index"]].entry} for issue in analysis.issues]
+    for record in analysis.entries:
+        if not record.ok:
+            continue
+        when, then, expr = (record.formulas.get(name) for name in ("when", "then", "expr"))
+        guard, body = (None, expr.tree) if expr is not None else (when.tree, then.tree)
         try:
-            if not isinstance(entry, dict):
-                raise ConstraintParseError(
-                    f"Structural constraint at index {idx} must be an object, got {entry!r}",
-                    code="malformed_structural_constraint",
-                    text=repr(entry),
-                )
-            when_expr = entry.get("when")
-            then_expr = entry.get("then")
-            expr_expr = entry.get("expr")
-            extra_keys = set(entry.keys()) - {"when", "then", "expr"}
-            has_when_then = when_expr is not None and then_expr is not None
-            has_expr = expr_expr is not None
-            # Mirror the grammar's oneOf({when,then} | {expr}) + additionalProperties:
-            # false (spec/grammar/tvl.schema.json, constraints.structural items): an
-            # entry that is missing one side of when/then, carries both when/then AND
-            # expr, has neither shape, or has an unrecognised key must be rejected
-            # loudly instead of silently compiling to zero constraints (issue #15).
-            if extra_keys or has_when_then == has_expr:
-                raise ConstraintParseError(
-                    f"Structural constraint at index {idx} does not match the required "
-                    f"{{when, then}} or {{expr}} shape (extra keys: {sorted(extra_keys)!r}): {entry!r}",
-                    code="malformed_structural_constraint",
-                    text=repr(entry),
-                )
-            if has_when_then:
-                antecedent = parse_expression(when_expr, tvar_names)
-                consequent = parse_expression(then_expr, tvar_names)
-                compiled.append(StructuralConstraint(antecedent=antecedent, consequent=consequent, raw=entry))
-            elif has_expr:
-                split = _split_top_level_implication(expr_expr) if isinstance(expr_expr, str) else None
-                if split is not None:
-                    ante_str, cons_str = split
-                    if not ante_str.strip() or not cons_str.strip():
-                        # Grammar-invalid: '=>' requires a non-empty antecedent and
-                        # consequent (tvl.ebnf:216). Without this, a truncated
-                        # 'x = 1 =>' silently compiled to a vacuous-true or
-                        # unconditional constraint instead of being rejected —
-                        # the exact fail-open class this PR closes (#49/#51).
-                        raise ConstraintParseError(
-                            f"Malformed implication (empty antecedent/consequent): {expr_expr!r}",
-                            code="malformed_implication",
-                            text=expr_expr,
-                        )
-                    antecedent = parse_expression(ante_str, tvar_names)
-                    consequent = parse_expression(cons_str, tvar_names)
-                    compiled.append(StructuralConstraint(antecedent=antecedent, consequent=consequent, raw=entry))
-                else:
-                    consequent = parse_expression(expr_expr, tvar_names)
-                    compiled.append(StructuralConstraint(antecedent=[[]], consequent=consequent, raw=entry))
-        except ConstraintParseError as err:
-            parse_issues.append({
-                "code": err.code,
-                "message": str(err),
-                "raw": entry,
-                "constraint_index": idx,
-            })
+            if expr is not None:
+                antecedent, consequent = [[]], _atoms(expr.dnf, variables)
+            else:
+                antecedent, consequent = _atoms(when.dnf, variables), _atoms(then.dnf, variables)
+        except StructuralParseError:
+            # The solver's clause expansion is too large for this constraint. The configuration
+            # checker does not need it (it evaluates the tree), so this is not an issue of the
+            # constraint; the solver refuses the module in check_structural_satisfiable.
+            antecedent = consequent = None
+        compiled.append(
+            StructuralConstraint(antecedent=antecedent, consequent=consequent, raw=record.entry, guard=guard, body=body)
+        )
 
-    return CompiledConstraints(domains=domains, constraints=compiled, parse_issues=parse_issues)
+    return CompiledConstraints(domains=domains, constraints=compiled, parse_issues=parse_issues, variables=variables)
 
 
-def parse_expression(expr: Any, tvar_names: frozenset = frozenset()) -> List[List[Atom]]:
+def _atoms(dnf: DNF, variables: Mapping[str, Any]) -> List[List[Atom]]:
+    """The atoms of a formula that has no issue: its DNF with sets and intervals expanded."""
+    return [
+        [
+            Atom(path=cond.ident, op=cond.operator, value=cond.value, rhs_path=cond.rhs_ident, exact=cond.exact)
+            for cond in clause
+        ]
+        for clause in _expand_dnf(dnf, variables)
+    ]
+
+
+def parse_expression(
+    expr: Any, variables: Optional[Container[str]] = None, cvar_names: Iterable[str] = ()
+) -> List[List[Atom]]:
+    """The DNF of one constraint formula, read by the one structural parser (the solver's).
+
+    ``variables`` names the declared TVARs, which tells a bare word that names one from a string
+    (RFC 0015 section 2.7). When it maps each name to its :class:`~tvl.constraint_typing.VarType`
+    the formula is also type checked, over every atom, by the one type check the solver and the
+    lint run (:func:`tvl.constraint_typing.check_formula`), before any assignment is evaluated.
+    A formula with an issue raises :class:`ConstraintParseError` for the first.
+    """
     if expr is None:
         return [[]]
-    if isinstance(expr, list):
-        return _parse_expression_list(expr, tvar_names)
     if not isinstance(expr, str):
         raise ValueError(f"Expression must be a string; got {expr!r}")
-
-    text = expr.strip()
-    if not text:
-        # Grammar-invalid: 'formula' requires at least one atom (tvl.ebnf).
-        # Silently mapping an empty/whitespace formula to [[]] (vacuous truth)
-        # would void a schema-valid 'when'/'then'/'expr': "" with no diagnostic —
-        # the same silent-void class this PR closes for #49/#51. The only
-        # callers of this function are compile_constraints (this module) and
-        # its own list recursion above; neither relies on empty-string->[[]].
-        raise ConstraintParseError(
-            "Empty or whitespace-only formula is not a valid constraint expression",
-            code="empty_formula",
-            text=expr,
-        )
-
+    formula = analyse_formula(expr, variables if isinstance(variables, Mapping) else None, cvar_names)
+    if formula.issues:
+        first = formula.issues[0]
+        raise ConstraintParseError(first["message"], code=first["code"], text=expr)
     try:
-        disjuncts: List[List[Atom]] = []
-        for disj in _split_outside_quotes(_OR_SPLIT, text):
-            disj = disj.strip()
-            if not disj:
-                continue
-            disjuncts.append(_parse_conjunction(disj, tvar_names))
-    except ConstraintParseError as err:
-        if err.code not in _GRAMMAR_FALLBACK_CODES:
-            raise
-        # A grammar-valid construct the flat regex parser cannot represent (chained
-        # comparison, ``not``, ``in {...}``, parentheses): parse it with the structural parser
-        # the linter and the checker use, then reduce it to the same flat atoms.
-        return _parse_with_structural_parser(text, err, tvar_names)
-
-    return disjuncts or [[]]
-
-
-# Codes of the regex parser that mean "construct not representable", not "illegal text".
-_GRAMMAR_FALLBACK_CODES = frozenset(
-    {"unsupported_negation", "unsupported_interval", "constraint_parse_error", "illegal_ident"}
-)
-
-
-def _parse_with_structural_parser(
-    text: str, original: "ConstraintParseError", tvar_names: frozenset = frozenset()
-) -> List[List[Atom]]:
-    from .structural_parser import StructuralParseError, parse_expression as parse_structural
-    from .structural_sat import _expand_dnf
-
-    try:
-        conditions = _expand_dnf(parse_structural(text), set(tvar_names))
-    except (StructuralParseError, ValueError):
-        raise original from None
-    if not conditions:
-        # No clause at all (an empty ``in {}``): not representable, and never vacuously true.
-        raise original
-    disjuncts: List[List[Atom]] = []
-    for clause in conditions:
-        atoms: List[Atom] = []
-        for cond in clause:
-            atoms.append(
-                Atom(path=cond.ident, op=cond.operator, value=cond.value, rhs_path=cond.rhs_ident, exact=cond.exact)
-            )
-        disjuncts.append(atoms)
-    return disjuncts
-
-
-def _parse_expression_list(expr: List[Any], tvar_names: frozenset = frozenset()) -> List[List[Atom]]:
-    disjuncts: List[List[Atom]] = []
-    for item in expr:
-        disjuncts.extend(parse_expression(item, tvar_names))
-    return disjuncts or [[]]
-
-
-def _parse_conjunction(disj: str, tvar_names: frozenset = frozenset()) -> List[Atom]:
-    atoms: List[Atom] = []
-    for literal in _split_outside_quotes(_AND_SPLIT, disj):
-        literal = literal.strip()
-        if not literal:
-            continue
-        atoms.append(_parse_literal(literal, tvar_names))
-    return atoms
-
-
-def _parse_literal(text: str, tvar_names: frozenset = frozenset()) -> Atom:
-    # Fail closed on valid-grammar constructs the regex parser cannot represent
-    # as a single flat Atom (issue #49). The structural_parser tokenizer handles
-    # these; here we reject them with a diagnostic rather than mis-parse/swallow.
-    # Use the quote/depth-aware splitter (not a naive substring test) so a
-    # quoted value containing '=>' (e.g. mode = "a=>b") isn't mistaken for an
-    # inline implication.
-    if _split_top_level_implication(text) is not None:
-        raise ConstraintParseError(
-            f"Inline implication '=>' is not supported in this position: {text!r}; "
-            "use a when/then constraint or a top-level expr.",
-            code="unsupported_implication",
-            text=text,
-        )
-    stripped = text.lstrip()
-    if stripped.lower() == "not" or stripped[:4].lower() == "not ":
-        raise ConstraintParseError(
-            f"Negation ('not') is not supported by config-validate: {text!r}",
-            code="unsupported_negation",
-            text=text,
-        )
-
-    match = _LITERAL_RE.match(text)
-    if not match:
-        # Distinguish an illegal identifier (accepted by the old permissive regex,
-        # forbidden by the normative grammar — issue #51) from generic garbage.
-        permissive = _PERMISSIVE_LITERAL_RE.match(text)
-        if permissive is not None:
-            raise ConstraintParseError(
-                f"Illegal identifier {permissive.group(1)!r} in constraint literal "
-                f"{text!r}; identifiers must match {_IDENT_PATTERN}.",
-                code="illegal_ident",
-                text=text,
-            )
-        raise ConstraintParseError(f"Could not parse constraint literal: {text!r}", text=text)
-
-    path, op, value_raw = match.groups()
-    value_raw = value_raw.strip()
-    if value_raw[:1] in {'"', "'"}:
-        # Unescaped as the structural parser does, so both read the same string (issue #246).
-        return Atom(path=path, op="==" if op == "=" else op, value=_unquote(value_raw, text))
-    if '"' in value_raw or "'" in value_raw:
-        # The quote would open a string in the structural parser too; say so, not "interval".
-        raise ConstraintParseError(
-            f"Unquoted value contains a quote character in {text!r}; quote the whole value "
-            "and escape inner quotes with a backslash",
-            text=text,
-        )
-    # A residual comparison operator in an unquoted value means a compound/interval
-    # atom (e.g. ``a <= t <= b``) the flat Atom model cannot represent (issue #49).
-    if value_raw[:1] not in {'"', "'"} and _COMPARISON_OP_RE.search(value_raw):
-        raise ConstraintParseError(
-            f"Unsupported compound/interval atom: {text!r}",
-            code="unsupported_interval",
-            text=text,
-        )
-    canonical_op = "==" if op == "=" else op
-    if canonical_op in ("==", "!=") and value_raw in tvar_names:
-        return Atom(path=path, op=canonical_op, value=None, rhs_path=value_raw)  # T-TVarEq
-    value = _parse_value(value_raw)
-    exact = None
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        try:
-            exact = exact_number_or_none(value_raw)
-        except ExactLiteralLimitError as exc:
-            # Fail closed: an out-of-bounds literal is a parse issue, never a pass.
-            raise ConstraintParseError(
-                f"Numeric literal out of bounds in {text!r}: {exc}",
-                code="invalid_structural_expression",
-                text=text,
-            ) from exc
-    return Atom(path=path, op=canonical_op, value=value, exact=exact)
-
-
-def _unquote(token: str, text: str) -> str:
-    """The string a quoted ``token`` denotes, with ``\\x`` read as ``x``.
-
-    Same rules as ``structural_parser._quoted_token``: the literal must end at the
-    first unescaped closing quote, and that quote must be the token's last character.
-    """
-    quote = token[0]
-    chars: list[str] = []
-    i = 1
-    while i < len(token):
-        ch = token[i]
-        if ch == "\\" and i + 1 < len(token):
-            chars.append(token[i + 1])
-            i += 2
-            continue
-        if ch == "\\":
-            break
-        if ch == quote:
-            if i != len(token) - 1:
-                raise ConstraintParseError(f"Unexpected text after string literal in {text!r}", text=text)
-            return "".join(chars)
-        chars.append(ch)
-        i += 1
-    # An unterminated string literal must not become a verbatim string value (issue #246).
-    raise ConstraintParseError(f"Unterminated string literal in {text!r}", text=text)
-
-
-def _parse_value(token: str) -> Any:
-    if not token:
-        return token
-
-    lowered = token.lower()
-    if lowered in {"true", "false"}:
-        return lowered == "true"
-
-    try:
-        if "." in token or "e" in token.lower():
-            return float(token)
-        return int(token)
-    except ValueError:
-        pass
-
-    return token
+        return _atoms(formula.dnf, variables if variables is not None else {})
+    except StructuralParseError as err:
+        raise ConstraintParseError(str(err), code=err.code, text=expr) from None
 
 
 def check_structural_satisfiable(compiled: CompiledConstraints) -> Dict[str, Any]:
@@ -442,6 +155,8 @@ def check_structural_satisfiable(compiled: CompiledConstraints) -> Dict[str, Any
             "assignment": None,
             "parse_issues": [issue.get("code") for issue in compiled.parse_issues],
         }
+    if any(constraint.antecedent is None for constraint in compiled.constraints):
+        return {"ok": False, "assignment": None, "parse_issues": ["structural_expansion_too_large"]}
     model = cp_model.CpModel()
     var_map: Dict[str, cp_model.IntVar] = {}
 
@@ -471,8 +186,9 @@ def _add_implication_clauses(
     constraint: StructuralConstraint,
 ) -> None:
     """Add ``antecedent -> consequent`` as one clause per antecedent disjunct."""
-    antecedent_conjs = constraint.antecedent or [[]]
-    consequent_conjs = constraint.consequent or [[]]
+    # A DNF with no clause is false (an empty ``in {}``), never vacuously true.
+    antecedent_conjs = constraint.antecedent
+    consequent_conjs = constraint.consequent
 
     for conj_idx, antecedent_atoms in enumerate(antecedent_conjs):
         cond_literals = [_atom_literal(model, var_map, domains, atom) for atom in antecedent_atoms]
@@ -482,9 +198,6 @@ def _add_implication_clauses(
             lit = _conjunction_literal(model, [_atom_literal(model, var_map, domains, atom) for atom in effect_atoms], name=f"cons_{idx}_{conj_idx}_{eff_idx}")
             effect_literals.append(lit)
 
-        if not effect_literals:
-            effect_literals.append(_true_literal(model))
-
         clause = effect_literals + [lit.Not() for lit in cond_literals]
         model.AddBoolOr(clause)
 
@@ -493,15 +206,12 @@ def evaluate_assignment(compiled: CompiledConstraints, assignments: Dict[str, An
     flat = flatten_assignments(assignments)
     domain_issues = _assignment_domain_issues(compiled.domains, flat)
 
-    # Fail closed on constraint atoms that reference an illegal (#51) or
-    # undeclared (#52) TVAR path. Without this, _atom_true silently returns
-    # False for such a path, voiding the guard with no diagnostic (fail-open);
-    # the SAT sibling (_atom_literal) already raises "Unknown TVAR in constraint".
-    domain_issues.extend(_constraint_reference_issues(compiled))
+    # Every atom path of a compiled constraint names a declared TVAR: compile_constraints
+    # refuses an illegal or undeclared one (parse issue), so no atom reaches here without a domain.
 
     constraint_issues: List[Dict[str, Any]] = []
     for idx, constraint in enumerate(compiled.constraints):
-        if not _constraint_holds(constraint, flat):
+        if not _constraint_holds(constraint, flat, compiled.variables):
             constraint_issues.append({"code": "constraint_failed", "constraint_index": idx, "raw": constraint.raw})
 
     return {"domains": domain_issues, "constraints": constraint_issues}
@@ -519,106 +229,74 @@ def _assignment_domain_issues(domains: Dict[str, Domain], flat: Dict[str, Any]) 
     return issues
 
 
-def _constraint_atoms(constraint: StructuralConstraint):
-    for clause_dnf in (constraint.antecedent, constraint.consequent):
-        for conj in clause_dnf:
-            yield from conj
+def _literal_holds(literal: Any, flat: Dict[str, Any], variables: Mapping[str, Any]) -> bool:
+    """Truth of one literal (an atom of the formula, a membership or an interval) under an assignment.
+
+    The literal alone is expanded to conditions (a membership lists its own values, so the expansion
+    is as long as the literal), and the one condition evaluator of the solver's witness check reads
+    them: equality is exact (a bool is not a number, also inside a tuple; a YAML list is the tuple
+    of its components) and ordering is on exact rationals."""
+    clauses = _integrate_literal([[]], literal, variables)
+    return any(all(_evaluate_condition(condition, flat) for condition in clause) for clause in clauses)
 
 
-def _constraint_reference_issues(compiled: CompiledConstraints) -> List[Dict[str, Any]]:
-    issues: List[Dict[str, Any]] = []
-    seen_paths: set[str] = set()
-    for constraint in compiled.constraints:
-        for atom in _constraint_atoms(constraint):
-            for ref in (atom.path, atom.rhs_path):
-                if ref is not None:
-                    _check_reference(ref, compiled, seen_paths, issues)
-    return issues
+def _tree_holds(node: Any, flat: Dict[str, Any], variables: Mapping[str, Any], negate: bool = False) -> bool:
+    """Truth of a syntax tree under an assignment, evaluated as written: no normal form is built, so no
+    size limit of the solver applies. A negation moves to the literals, as it does in the solver's
+    reading (a missing value makes a literal false, negated or not)."""
+    op = node[0]
+    if op == "not":
+        return _tree_holds(node[1], flat, variables, not negate)
+    if op in ("and", "or"):
+        conjunction = (op == "and") != negate  # De Morgan: a negated and is an or
+        left = _tree_holds(node[1], flat, variables, negate)
+        if conjunction:
+            return left and _tree_holds(node[2], flat, variables, negate)
+        return left or _tree_holds(node[2], flat, variables, negate)
+    if op == "=>":
+        if negate:  # not (a => b)  is  a and not b
+            return _tree_holds(node[1], flat, variables) and _tree_holds(node[2], flat, variables, True)
+        return _tree_holds(node[1], flat, variables, True) or _tree_holds(node[2], flat, variables)
+    literal = _literal_from_ast(node)
+    if negate:
+        literal = replace(literal, negated=not literal.negated)
+    return _literal_holds(literal, flat, variables)
 
 
-def _check_reference(ref: str, compiled: "CompiledConstraints", seen_paths: set, issues: List[Dict[str, Any]]) -> None:
-    if ref in seen_paths:
-        return
-    seen_paths.add(ref)
-    if not _IDENT_RE.match(ref):
-        issues.append({
-            "code": "illegal_ident",
-            "path": ref,
-            "message": f"Constraint references illegal identifier {ref!r}",
-        })
-    elif ref not in compiled.domains:
-        issues.append({
-            "code": "unknown_reference",
-            "path": ref,
-            "message": f"Constraint references undeclared TVAR '{ref}'",
-        })
-
-
-_ATOM_COMPARISONS = (
-    ("==", operator.eq),
-    ("!=", operator.ne),
-    ("<", operator.lt),
-    ("<=", operator.le),
-    (">", operator.gt),
-    (">=", operator.ge),
-)
-
-
-def _is_real(value: Any) -> bool:
-    """A finite real number (not a bool), whose exact rational is defined."""
-    return (
-        isinstance(value, (int, float, Fraction))
-        and not isinstance(value, bool)
-        and (not isinstance(value, float) or math.isfinite(value))
-    )
+_ATOM_OPERATORS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 
 
 def _atom_true(atom: Atom, flat: Dict[str, Any]) -> bool:
-    value = flat.get(atom.path)
-    if value is None:
-        return False
-    target = atom.value
-    if atom.rhs_path is not None:
-        target = flat.get(atom.rhs_path)
-        if target is None:
-            return False
-        if _is_real(value) and _is_real(target):
-            value, target = _exact(value), _exact(target)  # retained lexemes, not binary64
-    elif atom.exact is not None and _is_real(value):
-        value, target = _exact(value), atom.exact  # exact rationals, not binary64 roundings
-    for op, compare in _ATOM_COMPARISONS:
-        if atom.op == op:
-            return compare(value, target)
-    raise ValueError(f"Unsupported operator {atom.op}")
-
-
-def _constraint_holds(constraint: StructuralConstraint, flat: Dict[str, Any]) -> bool:
-    antecedent = constraint.antecedent or [[]]
-    consequent = constraint.consequent or [[]]
-
-    # The antecedent is a DNF (OR of conjunctions); it holds iff ANY
-    # disjunct holds. It is vacuously true only when EVERY disjunct is
-    # false. Short-circuiting on the first false disjunct (the previous
-    # behaviour) declared the whole constraint satisfied as soon as one
-    # disjunct was false — a fail-open that mirrored neither the intended
-    # semantics nor the SAT encoder, which encodes (d1 ∨ d2) → C as
-    # (d1 → C) ∧ (d2 → C) (issue #38).
-    antecedent_true = any(
-        all(_atom_true(atom, flat) for atom in cond) for cond in antecedent
+    if flat.get(atom.path) is not None and atom.op not in _ATOM_OPERATORS:
+        raise ValueError(f"Unsupported operator {atom.op}")
+    return _evaluate_condition(
+        Condition(atom.path, atom.op, atom.value, rhs_ident=atom.rhs_path, exact=atom.exact), flat
     )
+
+
+def _atoms_hold(constraint: StructuralConstraint, flat: Dict[str, Any]) -> bool:
+    """A constraint given as atoms alone (no syntax tree): ``antecedent`` and ``consequent`` are DNFs, and the
+    constraint holds unless some antecedent disjunct holds and no consequent disjunct does. Only a constraint
+    built by hand (the characterization tests do) has no tree; ``compile_constraints`` always sets one."""
+    antecedent_true = any(all(_atom_true(atom, flat) for atom in cond) for cond in constraint.antecedent or [])
     if not antecedent_true:
-        # antecedent false → constraint vacuously satisfied
         return True
-    # antecedent holds → consequent must hold
-    return any(
-        all(_atom_true(atom, flat) for atom in conj) for conj in consequent
-    )
+    return any(all(_atom_true(atom, flat) for atom in conj) for conj in constraint.consequent or [])
+
+
+def _constraint_holds(constraint: StructuralConstraint, flat: Dict[str, Any], variables: Mapping[str, Any]) -> bool:
+    if constraint.body is None:
+        return _atoms_hold(constraint, flat)
+    if constraint.guard is not None and not _tree_holds(constraint.guard, flat, variables):
+        return True  # the guard is false: the constraint holds vacuously
+    return _tree_holds(constraint.body, flat, variables)
 
 
 def _create_variable(model: cp_model.CpModel, domain: Domain) -> cp_model.IntVar:
     name = domain.path.replace(".", "_")
     if domain.kind == "bool":
-        return model.NewBoolVar(name)
+        # Exactly the declared values: [true] is the constant 1, never a free boolean.
+        return model.NewIntVar(int(min(domain.bool_values)), int(max(domain.bool_values)), name)
     if domain.kind == "enum":
         return _create_enum_variable(model, domain, name)
     if domain.kind == "int" and not domain.gridded:
@@ -637,8 +315,9 @@ def _create_enum_variable(model: cp_model.CpModel, domain: Domain, name: str) ->
 
 
 def _create_int_variable(model: cp_model.CpModel, domain: Domain, name: str) -> cp_model.IntVar:
-    lb = int(domain.minimum) if domain.minimum is not None else -10_000
-    ub = int(domain.maximum) if domain.maximum is not None else 10_000
+    lower, upper = domain.index_lower(), domain.index_upper()  # exact endpoints, never binary64
+    lb = lower if lower is not None else -10_000
+    ub = upper if upper is not None else 10_000
     return model.NewIntVar(lb, ub, name)
 
 
@@ -715,7 +394,7 @@ def _atom_literal(
     var = var_map[atom.path]
 
     if domain.kind == "bool":
-        return _bool_atom_literal(var, atom)
+        return _bool_atom_literal(model, var, atom)
     if domain.kind == "enum":
         return _enum_atom_literal(model, var, domain, atom)
     return _ordered_atom_literal(model, var, domain, atom)
@@ -731,12 +410,16 @@ def _reify_atom(model: cp_model.CpModel, var: cp_model.IntVar, op: str, encoded:
     model.Add(fails(var, encoded)).OnlyEnforceIf(lit.Not())
 
 
-def _bool_atom_literal(bool_var: cp_model.BoolVar, atom: Atom) -> cp_model.BoolVar:
-    if atom.op == "==":
-        return bool_var if bool(atom.value) else bool_var.Not()
-    if atom.op == "!=":
-        return bool_var.Not() if bool(atom.value) else bool_var
-    raise ValueError(f"Unsupported bool operator {atom.op}")
+def _bool_atom_literal(model: cp_model.CpModel, var: cp_model.IntVar, atom: Atom) -> cp_model.BoolVar:
+    if atom.op not in ("==", "!="):
+        raise ValueError(f"Unsupported bool operator {atom.op}")
+    lit = model.NewBoolVar(_atom_literal_name(atom))
+    if not isinstance(atom.value, bool):
+        # A number or a string is never equal to a bool.
+        model.Add(lit == (0 if atom.op == "==" else 1))
+        return lit
+    _reify_atom(model, var, atom.op, int(atom.value), lit)
+    return lit
 
 
 def _enum_atom_literal(
@@ -794,7 +477,7 @@ def _try_encode_enum(domain: Domain, values: List[Any], value: Any) -> Optional[
 
 
 def _is_numeric_enum(values: List[Any]) -> bool:
-    return bool(values) and all(isinstance(v, (int, float)) for v in values)
+    return bool(values) and all(is_plain_number(v) for v in values)
 
 
 def _ordered_atom_literal(
@@ -807,7 +490,7 @@ def _ordered_atom_literal(
     if atom.op not in _ATOM_REIFICATIONS:
         raise ValueError(f"Unsupported operator {atom.op}")
     value = atom.value
-    if domain.kind in ("int", "float") and isinstance(value, (int, float)) and not isinstance(value, bool):
+    if domain.kind in ("int", "float") and is_plain_number(value):
         # A threshold need not be a domain member (Definition 3.6 grid ``origin + i*step``):
         # compare through the exact rational grid index, as structural_sat does.
         exact = atom.exact if atom.exact is not None else _exact(value)

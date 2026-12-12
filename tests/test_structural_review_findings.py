@@ -35,7 +35,7 @@ def _mod(tvars, exprs):
 def test_offgrid_equality_is_never_sat(solver):
     module = _mod(
         [{"name": "x", "type": "float", "domain": {"range": [0.1, 1000.0], "resolution": 0.3}}],
-        ["x == 0.40000000000001"],
+        ["x = 0.40000000000001"],
     )
     result = check_structural(module)
     assert result.ok is False
@@ -158,14 +158,14 @@ LEGACY_X = {"x": {"type": "float", "min": 0.0, "max": 1.0, "precision": 100}}
 
 
 # R2-1: strict comparisons are decided exactly in the legacy precision path and the grid path.
-@pytest.mark.parametrize("expr", ["x == 0.29 and x > 0.29", "x == 0.07 and x < 0.07"])
+@pytest.mark.parametrize("expr", ["x = 0.29 and x > 0.29", "x = 0.07 and x < 0.07"])
 def test_r2_1_legacy_strict_comparison_against_equal_literal_is_unsat(solver, expr):
     result = check_structural(_mod(LEGACY_X, [expr]))
     assert result.ok is False
     assert getattr(result, "undecided", False) is False
 
 
-@pytest.mark.parametrize("expr", ["x == 0.29 and x >= 0.29", "x == 0.07 and x <= 0.07"])
+@pytest.mark.parametrize("expr", ["x = 0.29 and x >= 0.29", "x = 0.07 and x <= 0.07"])
 def test_r2_1_legacy_non_strict_comparison_against_equal_literal_is_sat(solver, expr):
     result = check_structural(_mod(LEGACY_X, [expr]))
     assert result.ok is True
@@ -174,11 +174,11 @@ def test_r2_1_legacy_non_strict_comparison_against_equal_literal_is_sat(solver, 
 
 def test_r2_1_legacy_upper_bound_is_exact(solver):
     tvars = {"x": {"type": "float", "min": 0.0, "max": 0.29, "precision": 100}}
-    result = check_structural(_mod(tvars, ["x == 0.29"]))
+    result = check_structural(_mod(tvars, ["x = 0.29"]))
     assert result.ok is True and result.exact_assignment["x"] == "0.29"
 
 
-@pytest.mark.parametrize("expr", ["x == 0.29 and x > 0.29", "x == 0.07 and x < 0.07"])
+@pytest.mark.parametrize("expr", ["x = 0.29 and x > 0.29", "x = 0.07 and x < 0.07"])
 def test_r2_1_grid_strict_comparison_against_equal_literal_is_unsat(solver, expr):
     tvars = [{"name": "x", "type": "float", "domain": {"range": [0.0, 1.0], "resolution": 0.01}}]
     result = check_structural(_mod(tvars, [expr]))
@@ -286,7 +286,7 @@ def test_r2_5_excessive_nesting_is_a_yaml_error_not_recursion_error():
 # Found while fixing R2-1: negating a STRICT interval must keep its endpoints.
 def test_negated_strict_interval_keeps_endpoints(solver):
     tvars = [{"name": "n", "type": "int", "domain": {"range": [2, 4]}}]
-    result = check_structural(_mod(tvars, ["not (2 < n < 4)", "n == 2"]))
+    result = check_structural(_mod(tvars, ["not (2 < n < 4)", "n = 2"]))
     assert result.ok is True and result.exact_assignment == {"n": "2"}
 
 

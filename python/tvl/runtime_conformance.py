@@ -30,7 +30,7 @@ _ALLOWED_EXPECTED_KEYS_BY_KIND = {'compose': {'absent_diagnostics', 'floor_match
  'lint': {'absent_diagnostics', 'diagnostics', 'no_errors'},
  'conditions': {'facts', 'head_generations', 'max_open_attempts'},
  'acceptance': {'acceptance_valid', 'error'},
- 'measurement': {'normalized_monitor_outcomes', 'readiness_issues'},
+ 'measurement': {'normalized_monitor_outcomes', 'readiness_issues', 'schema_error'},
  'projection': {'forbidden_substrings', 'projected_fields', 'contract_digest', 'error'},
  'roundtrip': {'backend_profile',
                'evaluation_metadata',
@@ -68,7 +68,7 @@ def run_runtime_conformance_case(case, *, case_path=None):
         elif inp.get("entrypoint") == "tvl-compile-runtime":
             tool_keys = {"exit_code", "composed_fields", "projected_fields"}
         elif inp.get("entrypoint") == "tvl-compose":
-            tool_keys = {"exit_code", "composed_fields", "roundtrip_preserved"}
+            tool_keys = {"exit_code", "error", "composed_fields", "roundtrip_preserved"}
         else:
             tool_keys = {"exit_code", "error", "construct", "document_kind"}
         _check(set(expected) <= tool_keys, "Assertion is not supported by this language command")
@@ -252,7 +252,16 @@ def run_runtime_conformance_case(case, *, case_path=None):
             },
             "monitor_outcomes": inp["monitor_outcomes"],
         }
-        norm_b, _warns, readiness = prepare_measurement_bundle(doc, meas_bundle, role=role)
+        if expected.get("schema_error"):
+            try:
+                prepare_measurement_bundle(doc, meas_bundle, role=role)
+            except Exception as exc:  # the package can be loaded under two names, so match by class name
+                _check(type(exc).__name__ == "SchemaError", f"expected a SchemaError, got {type(exc).__name__}")
+                paths = [str(i.get("path", "")) for i in getattr(exc, "issues", [])] or [str(exc)]
+                _check(any(p.startswith(expected["schema_error"]) for p in paths), "schema error at another path")
+                return
+            raise ConformanceFailureError("the bundle was accepted")
+        norm_b, readiness = prepare_measurement_bundle(doc, meas_bundle, role=role)
         ext_readiness = [r["code"] for r in readiness if r.get("code") in {"missing_monitor_counts", "realization_count_mismatch"}]
         if "readiness_issues" in expected:
             _check(ext_readiness == expected["readiness_issues"], "readiness_issues mismatch")
@@ -292,11 +301,13 @@ def _run_promotion_monitor_case(doc: Mapping[str, Any], inp: Mapping[str, Any], 
 def _run_gate_case(doc: Mapping[str, Any], inp: Mapping[str, Any], expected: Mapping[str, Any]) -> None:
     """RFC 0013: run the promotion gate on a superior candidate with the supplied monitor outcomes."""
     from tvl.promotion import epsilon_pareto_gate
-    incumbent = {"objective_values": {"quality": {"samples": [0.8, 0.81, 0.79, 0.8, 0.82, 0.8, 0.79, 0.81, 0.8, 0.8]}}}
-    candidate = {"objective_values": {"quality": {"samples": [0.9, 0.91, 0.89, 0.9, 0.92, 0.9, 0.89, 0.91, 0.9, 0.9]}},
+    module_id = (doc.get("tvl") or {}).get("module")
+    incumbent = {"module_id": module_id,
+                 "objective_values": {"quality": {"samples": [0.8, 0.81, 0.79, 0.8, 0.82, 0.8, 0.79, 0.81, 0.8, 0.8]}}}
+    candidate = {"module_id": module_id, "objective_values": {"quality": {"samples": [0.9, 0.91, 0.89, 0.9, 0.92, 0.9, 0.89, 0.91, 0.9, 0.9]}},
                  "monitor_outcomes": inp["monitor_outcomes"]}
-    inc_b, _w, inc_ready = prepare_measurement_bundle(doc, incumbent, role="incumbent")
-    cand_b, _w, cand_ready = prepare_measurement_bundle(doc, candidate, role="candidate")
+    inc_b, inc_ready = prepare_measurement_bundle(doc, incumbent, role="incumbent")
+    cand_b, cand_ready = prepare_measurement_bundle(doc, candidate, role="candidate")
     _check(not inc_ready and not cand_ready, f"bundles are not promotion-ready: {cand_ready}")
     decision, evidence = epsilon_pareto_gate(
         incumbent=inc_b, candidate=cand_b, policy=doc["promotion_policy"], objectives=doc["objectives"],
@@ -457,19 +468,25 @@ def _run_toolchain_conformance_case(case: Mapping[str, Any]) -> None:
             _check(isinstance(src_doc, Mapping), "Missing module for tvl-compose")
             mod_path.write_text(yaml.safe_dump(src_doc, sort_keys=False), encoding="utf-8")
 
+            meet_path = tmp / "meet.yml"
+            if isinstance(inp.get("meet"), Mapping):
+                meet_path.write_text(yaml.safe_dump(inp["meet"], sort_keys=False), encoding="utf-8")
             expanded_args = []
             for a in args_list:
                 if a == "--pack":
                     expanded_args.extend(["--pack", str(pack_path)])
+                elif a == "--meet":
+                    expanded_args.extend(["--meet", str(meet_path)])
                 else:
                     expanded_args.append(a)
 
             argv = ["tvl-compose", str(mod_path), *expanded_args, "-o", str(composed_path), "--format", "json"]
             old_argv = sys.argv
             exit_code = 0
+            printed = io.StringIO()
             try:
                 sys.argv = argv
-                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with redirect_stdout(printed), redirect_stderr(io.StringIO()):
                     compose_main()
             except SystemExit as exc:
                 exit_code = int(exc.code) if isinstance(exc.code, int) else 2
@@ -478,6 +495,12 @@ def _run_toolchain_conformance_case(case: Mapping[str, Any]) -> None:
 
             if "exit_code" in expected:
                 _check(exit_code == expected["exit_code"], f"tvl-compose exit_code {exit_code} != {expected['exit_code']}")
+            if "error" in expected:
+                try:
+                    got_error = json.loads(printed.getvalue()).get("error")
+                except ValueError:
+                    got_error = None
+                _check(got_error == expected["error"], f"tvl-compose error {got_error!r} != {expected['error']!r}")
             if exit_code == 0 and composed_path.exists():
                 emitted_yaml_doc = safe_load(composed_path.read_text(encoding="utf-8"))
                 if "composed_fields" in expected:
@@ -647,3 +670,148 @@ def run_language_conformance_families(cases_root=None):
     unmapped = [relative for relative in outcomes if not any(Path(relative).match(g) for globs in LANGUAGE_FAMILY_GLOBS.values() for g in globs)]
     return {"ok": all(value["total"] and not value["failed"] for value in families.values()) and not unmapped,
             "families": families, "unmapped": unmapped}
+
+
+# ---------------------------------------------------------------------------
+# Promotion-gate cases (RFC 0015 section 5): conformance/cases/promotion-gate/*.yml
+# ---------------------------------------------------------------------------
+
+GATE_CASE_FORMAT = "tvl-gate-case/1"
+_GATE_BASE_FILES = ("module.tvl.yml", "candidate.config.yml", "incumbent.bundle.yml", "candidate.bundle.yml")
+_GATE_CASE_KEYS = {"case_format", "id", "description", "spec_refs", "kind", "command", "changes", "calls", "expected"}
+_GATE_EXPECTED_KEYS = {
+    "exit_code", "usage_error", "code", "decision", "absent", "issues", "only_issues", "readiness_issues",
+    "test_type", "no_solver_call", "schema_issue_paths", "raises", "issue_codes",
+}
+
+
+def _merge_patch(target: Any, patch: Any) -> Any:
+    """RFC 7386 JSON merge patch: mappings merge, ``null`` deletes a key, anything else replaces."""
+    if not isinstance(patch, dict):
+        return patch
+    out = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            out.pop(key, None)
+        else:
+            out[key] = _merge_patch(out.get(key), value)
+    return out
+
+
+def _gate_documents(case: Mapping[str, Any], base_dir: Path, changes: Mapping[str, Any]) -> Dict[str, Any]:
+    from tvl.yaml_safe import safe_load
+    docs = {name: safe_load((base_dir / name).read_text(encoding="utf-8")) for name in _GATE_BASE_FILES}
+    for name, patch in (changes or {}).items():
+        _check(name in docs, f"{case.get('id')}: unknown base file {name!r}")
+        docs[name] = _merge_patch(docs[name], patch)
+    return docs
+
+
+def _issues_match(expected: Sequence[Mapping[str, Any]], actual: Sequence[Mapping[str, Any]], where: str) -> None:
+    for want in expected:
+        _check(
+            any(all(got.get(k) == v for k, v in want.items()) for got in actual),
+            f"{where}: no issue matches {dict(want)!r} in {list(actual)!r}",
+        )
+
+
+def run_gate_case(case: Mapping[str, Any], *, case_path: Path) -> None:
+    """Run one ``tvl-gate-case/1`` file: the base files of ``base/`` next to it, changed as the case says.
+
+    ``kind: cli`` (the default) runs ``tvl-ci-gate`` on the changed files with the command the case
+    states; ``kind: library`` calls ``epsilon_pareto_gate`` once for each entry of ``calls`` and
+    expects every call to be rejected before a statistic. Unknown keys fail closed."""
+    import tempfile
+    import yaml
+    from tvl_tools.runtime_cli_harness import parse_output, run_main
+
+    _check(case.get("case_format") == GATE_CASE_FORMAT, "Unknown gate case format")
+    _check(set(case) <= _GATE_CASE_KEYS, f"Unknown gate case keys: {sorted(set(case) - _GATE_CASE_KEYS)}")
+    expected = case["expected"]
+    _check(isinstance(expected, Mapping) and set(expected) <= _GATE_EXPECTED_KEYS, "Unknown expected keys")
+    base_dir = case_path.parent / "base"
+    kind = case.get("kind", "cli")
+
+    if kind == "library":
+        from tvl.promotion import SchemaError, epsilon_pareto_gate  # the class promotion itself raises
+        for index, call in enumerate(case["calls"]):
+            docs = _gate_documents(case, base_dir, call["changes"])
+            module = docs["module.tvl.yml"]
+            try:
+                decision, _evidence = epsilon_pareto_gate(
+                    docs["incumbent.bundle.yml"], docs["candidate.bundle.yml"],
+                    module["promotion_policy"], module["objectives"],
+                    requirements=module.get("requirements"), monitors=module.get("monitors"),
+                )
+            except SchemaError as exc:
+                _check("decision" not in call, f"call {index}: the library refused where a decision was expected")
+                _check(bool(getattr(exc, "issues", None)), f"call {index}: the rejection lists no issue")
+                if "issue_code" in call:
+                    _check(any(i.get("code") == call["issue_code"] for i in exc.issues), f"call {index}: no issue {call['issue_code']}")
+                continue
+            _check("decision" in call, f"call {index}: the library gate returned a decision")
+            _check(decision == call["decision"], f"call {index}: decision {decision} != {call['decision']}")
+        return
+
+    _check(kind == "cli", f"Unsupported gate case kind: {kind}")
+    docs = _gate_documents(case, base_dir, case.get("changes") or {})
+    command = case.get("command") or {}
+    _check(set(command) <= {"drop", "extra"}, "Unknown command keys")
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp = Path(tmp_name)
+        paths = {}
+        for name, doc in docs.items():
+            paths[name] = tmp / name
+            paths[name].write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+        argv = ["tvl-ci-gate"]
+        if "module" not in command.get("drop", []):
+            argv.append(str(paths["module.tvl.yml"]))
+        argv += [str(paths["incumbent.bundle.yml"]), str(paths["candidate.bundle.yml"])]
+        if "config" not in command.get("drop", []):
+            argv += ["--config", str(paths["candidate.config.yml"])]
+        argv += [str(paths["module.tvl.yml"]) if arg == "{module}" else arg for arg in command.get("extra", [])]
+        argv.append("--json")
+        from tvl_tools.tvl_ci_gate.cli import main as gate_main
+        solver_calls: List[str] = []
+        if expected.get("no_solver_call"):
+            import tvl.structural_sat as structural_sat
+            original = structural_sat.check_structural
+
+            def spy(*args: Any, **kwargs: Any) -> Any:
+                solver_calls.append("check_structural")
+                return original(*args, **kwargs)
+
+            structural_sat.check_structural = spy  # type: ignore[assignment]
+        try:
+            exit_code, stdout_text, _stderr = run_main(gate_main, argv)
+        finally:
+            if expected.get("no_solver_call"):
+                structural_sat.check_structural = original  # type: ignore[assignment]
+    out = parse_output(stdout_text)
+    cid = case.get("id")
+    _check(exit_code == expected["exit_code"], f"{cid}: exit code {exit_code} != {expected['exit_code']}")
+    if expected.get("usage_error"):
+        _check("decision" not in out and "code" not in out, f"{cid}: a usage error prints no decision and no code")
+    if "decision" in expected:
+        _check(out.get("decision") == expected["decision"], f"{cid}: decision {out.get('decision')!r}")
+    if "code" in expected:
+        _check(out.get("code") == expected["code"], f"{cid}: code {out.get('code')!r}")
+    for key in expected.get("absent", []):
+        _check(key not in out, f"{cid}: the output has the key {key!r}")
+    if "issues" in expected:
+        _issues_match(expected["issues"], out.get("issues") or [], f"{cid}: issues")
+    if expected.get("only_issues"):
+        _check(len(out.get("issues") or []) == len(expected["issues"]), f"{cid}: more issues than listed")
+    if "readiness_issues" in expected:
+        _issues_match(expected["readiness_issues"], out.get("readiness_issues") or [], f"{cid}: readiness_issues")
+    if "schema_issue_paths" in expected:
+        paths_found = [issue.get("path") for issue in out.get("issues") or []]
+        _check(
+            all(path in paths_found for path in expected["schema_issue_paths"]),
+            f"{cid}: schema issue paths {paths_found!r}",
+        )
+    if "test_type" in expected:
+        per = (out.get("evidence") or {}).get("per_objective") or {}
+        _check(all(r.get("test_type") == expected["test_type"] for r in per.values()) and bool(per), f"{cid}: test_type")
+    if expected.get("no_solver_call"):
+        _check(not solver_calls, f"{cid}: the gate called the solver")

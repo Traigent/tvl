@@ -25,7 +25,7 @@ hands-on labs, walkthroughs, and playground resources that teach engineers how t
 - Use **TVO** (the TVL Optimizer in the Traigent platform) to search the declared configuration space within
   multi-objective budgets.
 - Validate evaluation datasets with **DVL** (a data-validation layer outside TVL) before promoting any configuration.
-- Keep promotion trails auditable with deterministic exports and CI gates.
+- Keep promotion trails auditable with reproducible checks and CI gates.
 
 The material blends narrative chapters, runnable examples from the `Traigent` repository, and an interactive
 Streamlit playground. Start with the [TVL Intelligent Textbook](../book/index.md) chapter map or jump directly

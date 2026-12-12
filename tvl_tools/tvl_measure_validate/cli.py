@@ -11,7 +11,12 @@ from tvl_tools.cli_utils import add_version_arg
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Validate configuration + measurement bundle against a TVL module")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Validate a candidate configuration + measurement bundle against a TVL module: domains, structural "
+            "constraints, derived preconditions, the bundle's config_digest, objectives and chance constraints"
+        )
+    )
     add_version_arg(parser)
     parser.add_argument("module", type=Path, help="TVL module YAML")
     parser.add_argument("config", type=Path, help="Configuration YAML")
@@ -38,21 +43,16 @@ def main() -> None:
             else:
                 print("Validation failed.")
             print(f"Promotion-ready: {'yes' if report.get('promotion_ready') else 'no'}")
-            if report.get("warnings"):
-                print("- Warnings:")
-                for issue in report["warnings"]:
-                    print(f"    [{issue.get('code', 'warning')}] {issue.get('message', '')}")
             if report.get("promotion_readiness"):
                 print("- Promotion readiness issues:")
                 for issue in report["promotion_readiness"]:
                     print(f"    {issue}")
             if not report["ok"]:
-                if not report["structural"]["ok"]:
-                    print("- Structural issues:")
-                    for issue in report["structural"]["domains"]:
-                        print(f"    [domain] {issue['path']}: {issue['message']}")
-                    for issue in report["structural"]["constraints"]:
-                        print(f"    [constraint] {issue}")
+                if report["candidate_issues"]:
+                    print("- Candidate configuration issues:")
+                    for issue in report["candidate_issues"]:
+                        where = issue.get("path", f"constraint #{issue.get('constraint_index')}")
+                        print(f"    [{issue.get('code')}] {where}: {issue.get('message')}")
                 if report["operational"]:
                     print("- Operational issues:")
                     for issue in report["operational"]:
@@ -72,6 +72,8 @@ def main() -> None:
             "config": str(args.config),
             "measurement": str(args.measurement),
         }
+        if getattr(exc, "issues", None):
+            diag["issues"] = exc.issues
         if getattr(exc, "code", None) == "unsupported_construct":
             diag["code"] = "unsupported_construct"
             diag["construct"] = getattr(exc, "construct", None)
@@ -84,6 +86,8 @@ def main() -> None:
                 print(f"unsupported_construct: {getattr(exc, 'construct', '')}", file=sys.stderr)
             print("Validation failed.")
             print(f"Error: {exc}")
+            for issue in getattr(exc, "issues", None) or []:
+                print(f"    {issue.get('path')}: {issue.get('message')}")
         raise SystemExit(2)
 
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from tvl.configuration import load_configuration, validate_configuration
+from tvl.configuration import candidate_validity_issues, config_digest, load_configuration, validate_configuration
 from tvl.errors import TVLError
 from tvl.loader import load
 
@@ -50,7 +50,7 @@ def _normalize_failures(report: dict[str, Any]) -> list[dict[str, Any]]:
         )
     for issue in report.get("constraints", []):
         # Parse-rejection issues (compile_constraints) carry their own
-        # diagnostic "message" (e.g. unsupported_negation, empty_formula);
+        # diagnostic "message" (e.g. unsupported_negation, invalid_structural_expression);
         # only an actual evaluated constraint_failed lacks one and gets the
         # generic "violated" wording. Mislabeling a parse rejection as
         # "Structural constraint violated" hides the real reason (#49/#51).
@@ -60,6 +60,7 @@ def _normalize_failures(report: dict[str, Any]) -> list[dict[str, Any]]:
                 "phase": "structural",
                 "code": issue.get("code"),
                 "clauseId": issue.get("constraint_index"),
+                "path": issue.get("path"),
                 "raw": issue.get("raw"),
                 "message": issue.get("message") if is_parse_rejection else "Structural constraint violated",
                 "remediation": (
@@ -67,6 +68,16 @@ def _normalize_failures(report: dict[str, Any]) -> list[dict[str, Any]]:
                     if is_parse_rejection
                     else ["Adjust assignments or relax clause"]
                 ),
+            }
+        )
+    for issue in report.get("operational", []):
+        failures.append(
+            {
+                "phase": "operational",
+                "code": issue.get("code"),
+                "path": issue.get("path"),
+                "message": issue.get("message"),
+                "remediation": ["Resolve the domain or the environment symbol the check needs"],
             }
         )
     return failures
@@ -97,6 +108,14 @@ def main() -> None:
         config = _read_config(args.config)
         started = time.perf_counter()
         report = validate_configuration(module, config)
+        # The gate refuses a candidate that fails these too (RFC 0015 2.2): same answer here.
+        report["operational"] = [
+            issue
+            for issue in candidate_validity_issues(module, config)
+            if issue["code"] in ("derived_constraint_violation", "configuration_unevaluable")
+            or issue.get("path") == "environment.context"
+        ]
+        report["ok"] = report["ok"] and not report["operational"]
         duration_ms = int((time.perf_counter() - started) * 1000)
         report.update({"module": str(args.module), "config": str(args.config)})
         failures = _normalize_failures(report)
@@ -119,6 +138,8 @@ def main() -> None:
                 **report,
                 "module": str(args.module),
                 "status": status,
+                # RFC 0015 2.2: what a candidate bundle's evaluation.config_digest must equal.
+                **({"config_digest": config_digest(config)} if report["ok"] else {}),
                 "failures": failures,
                 "durationMs": duration_ms,
                 "backend": "static",
@@ -136,12 +157,15 @@ def main() -> None:
                     code = issue.get("code")
                     message = issue.get("message", "Structural constraint violated")
                     print(f"[constraint #{idx}] {code}: {message}")
+                for issue in report["operational"]:
+                    print(f"[operational] {issue.get('path')}: {issue.get('code')}: {issue.get('message')}")
         if not report["ok"]:
             raise SystemExit(5)
     except TVLError as exc:
         diag: dict[str, Any] = {"ok": False, "error": str(exc), "module": str(args.module), "config": str(args.config)}
+        if getattr(exc, "code", None) is not None:
+            diag["code"] = exc.code
         if getattr(exc, "code", None) == "unsupported_construct":
-            diag["code"] = "unsupported_construct"
             diag["construct"] = getattr(exc, "construct", None)
         if args.json:
             event = {
@@ -155,8 +179,9 @@ def main() -> None:
                 "durationMs": 0,
                 "backend": "static",
             }
+            if getattr(exc, "code", None) is not None:
+                event["code"] = exc.code
             if getattr(exc, "code", None) == "unsupported_construct":
-                event["code"] = "unsupported_construct"
                 event["construct"] = getattr(exc, "construct", None)
             _emit_event(event)
             diag.update(event)
@@ -164,6 +189,8 @@ def main() -> None:
         else:
             if getattr(exc, "code", None) == "unsupported_construct":
                 print(f"unsupported_construct: {getattr(exc, 'construct', '')}", file=sys.stderr)
+            elif getattr(exc, "code", None) is not None:
+                print(f"Error ({exc.code}): {exc}", file=sys.stderr)
             else:
                 print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(5)

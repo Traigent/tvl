@@ -4,10 +4,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from tvl.errors import SchemaError
+from tvl.configuration import candidate_validity_issues, load_configuration
+from tvl.errors import SchemaError, TVLError
 from tvl.lints import _uses_13_constructs, lint_module
-from tvl.loader import is_pack_document, load
-from tvl.measurement import load_measurement, prepare_measurement_bundle
+from tvl.loader import load
+from tvl.measurement import (
+    evidence_identity_issues,
+    load_measurement,
+    normalize_measurement_bundle,
+    pair_readiness_issues,
+    prepare_measurement_bundle,
+)
 from tvl.promotion import epsilon_pareto_gate
 from tvl.yaml_safe import safe_load
 
@@ -57,60 +64,6 @@ def _load_full_module(path: Path) -> dict[str, Any]:
         raise
 
 
-def _load_module_and_inputs(
-    inputs: list[Path],
-    policy_override: Path | None,
-) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], Path, Path]:
-    warnings: list[dict[str, Any]] = []
-
-    if len(inputs) == 3:
-        module_path, incumbent_path, candidate_path = inputs
-        module = _load_full_module(module_path)
-        return module, module.get("promotion_policy", {}) or {}, warnings, incumbent_path, candidate_path
-
-    if len(inputs) == 2 and policy_override is not None:
-        incumbent_path, candidate_path = inputs
-        policy_doc = load_yaml(policy_override)
-        if isinstance(policy_doc, dict):
-            if is_pack_document(policy_doc):
-                err = ValueError("unsupported_construct: tvl_pack")
-                err.code = "unsupported_construct"  # type: ignore[attr-defined]
-                err.construct = "tvl_pack"  # type: ignore[attr-defined]
-                raise err
-            for blk in ("requirements", "monitors", "responses"):
-                if blk in policy_doc:
-                    err = ValueError(f"unsupported_construct: {blk}")
-                    err.code = "unsupported_construct"  # type: ignore[attr-defined]
-                    err.construct = blk  # type: ignore[attr-defined]
-                    raise err
-        warnings.append(
-            {
-                "code": "deprecated_ci_gate_policy_flag",
-                "message": (
-                    "Passing policy/module YAML via --policy is deprecated. "
-                    "Use 'tvl-ci-gate <module> <incumbent> <candidate> --json'."
-                ),
-            }
-        )
-        if isinstance(policy_doc, dict) and ("tvl" in policy_doc or "promotion_policy" in policy_doc):
-            # Issue #165: a full module passed via --policy gets the same
-            # schema validation as the canonical three-file form.
-            module = _load_full_module(policy_override)
-            policy = module.get("promotion_policy", {}) or {}
-        else:
-            policy = policy_doc or {}
-            module = {
-                "promotion_policy": policy,
-                "objectives": policy.get("objectives", []) if isinstance(policy, dict) else [],
-            }
-        return module, policy, warnings, incumbent_path, candidate_path
-
-    raise ValueError(
-        "Usage: tvl-ci-gate <module> <incumbent> <candidate> [--json]. "
-        "Legacy fallback: tvl-ci-gate <incumbent> <candidate> --policy <module-or-policy>."
-    )
-
-
 def _qualify_issues(source: str, issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
     qualified: list[dict[str, Any]] = []
     for issue in issues:
@@ -120,32 +73,72 @@ def _qualify_issues(source: str, issues: list[dict[str, Any]]) -> list[dict[str,
     return qualified
 
 
+def _coded_failure(code: str, text: str, issues: list[dict[str, Any]], warnings: list[dict[str, Any]], use_json: bool) -> None:
+    """Print the error object of step 2 or 3 (RFC 0015 2.1) and exit 2. There is no ``decision``."""
+    diag = {"ok": False, "code": code, "error": f"{code}: {text}", "issues": issues, "warnings": warnings}
+    if use_json:
+        print(json.dumps(diag, indent=2))
+    else:
+        print(diag["error"])
+        for issue in issues:
+            where = issue.get("path", f"constraint #{issue.get('constraint_index')}")
+            print(f"- [{issue.get('code')}] {where}: {issue.get('message')}")
+    raise SystemExit(2)
+
+
+def _load_inputs(
+    config_path: Path, incumbent_path: Path, candidate_path: Path
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Step 1: read the configuration and both bundles, reporting every schema issue of all three at once."""
+    loaded: list[Any] = []
+    issues: list[dict[str, Any]] = []
+    for path, reader in (
+        (config_path, load_configuration),
+        (incumbent_path, load_measurement),
+        (candidate_path, load_measurement),
+    ):
+        try:
+            loaded.append(reader(path))
+        except SchemaError as exc:
+            if getattr(exc, "code", None) == "unsupported_construct":
+                raise
+            found = getattr(exc, "issues", None) or [{"path": "(file)", "message": str(exc)}]
+            issues.extend({**issue, "source": str(path)} for issue in found)
+        except TVLError as exc:
+            issues.append({"path": "(file)", "message": str(exc), "source": str(path)})
+    if issues:
+        err = SchemaError("The configuration or a bundle is not well formed.")
+        err.issues = issues  # type: ignore[attr-defined]
+        raise err
+    return loaded[0], loaded[1], loaded[2]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Offline run of the promotion gate: prints the decision (Promote, Reject, NoDecision or Error) and exits 0 only for Promote."
+        description=(
+            "Offline run of the promotion gate: checks the candidate's configuration and the evidence, "
+            "then prints the decision (Promote, Reject, NoDecision or Error) and exits 0 only for Promote."
+        )
     )
     add_version_arg(parser)
+    parser.add_argument("module", type=Path, help="The TVL module (the composed module when organisation packs apply).")
+    parser.add_argument("incumbent", type=Path, help="Incumbent measurement bundle.")
+    parser.add_argument("candidate", type=Path, help="Candidate measurement bundle.")
     parser.add_argument(
-        "inputs",
-        nargs="+",
+        "--config",
         type=Path,
-        help="Canonical: <module> <incumbent> <candidate>. Legacy fallback: <incumbent> <candidate> with --policy.",
-    )
-    parser.add_argument(
-        "--policy",
-        type=Path,
-        help="Deprecated fallback for standalone dry-runs. Supply a full module when possible.",
+        required=True,
+        help="The candidate's configuration. It must be valid for the module and match the candidate bundle's evaluation.config_digest.",
     )
     parser.add_argument("--json", action="store_true", help="Machine-readable output")
     args = parser.parse_args()
+    incumbent_path, candidate_path = args.incumbent, args.candidate
 
     try:
-        module, policy, cli_warnings, incumbent_path, candidate_path = _load_module_and_inputs(
-            args.inputs,
-            args.policy,
-        )
-        # Issue #156: lint every full module (canonical or legacy), not only
-        # TVL 1.3 modules. A standalone policy has no ``tvl`` header.
+        # Step 0: the module loads and passes its lint errors.
+        module = _load_full_module(args.module)
+        policy = module.get("promotion_policy", {}) or {}
+        cli_warnings: list[dict[str, Any]] = []
         if "tvl" in module:
             lint_issues = lint_module(module)
             lint_errors = [i for i in lint_issues if i.get("severity") == "error"]
@@ -165,26 +158,43 @@ def main() -> None:
 
         objectives = module.get("objectives", []) or []
 
-        incumbent_raw = load_measurement(incumbent_path)
-        candidate_raw = load_measurement(candidate_path)
+        # Step 1: schema of the configuration and both bundles.
+        config, incumbent_raw, candidate_raw = _load_inputs(args.config, incumbent_path, candidate_path)
+        incumbent_norm = normalize_measurement_bundle(incumbent_raw)
+        candidate_norm = normalize_measurement_bundle(candidate_raw)
+        warnings = list(cli_warnings)
 
-        if args.policy is not None and (
-            "monitor_outcomes" in incumbent_raw or "monitor_outcomes" in candidate_raw
-        ):
-            _refuse_unsupported("monitor_outcomes", args.json)
+        # Step 2: Valid(candidate, M), including the candidate's configuration digest.
+        validity = candidate_validity_issues(module, config, candidate_norm)
+        if validity:
+            _coded_failure(
+                "invalid_configuration",
+                "the candidate configuration is not valid for the module",
+                validity,
+                warnings,
+                args.json,
+            )
 
-        incumbent, incumbent_warnings, incumbent_readiness = prepare_measurement_bundle(
-            module, incumbent_raw, role="incumbent"
-        )
-        candidate, candidate_warnings, candidate_readiness = prepare_measurement_bundle(
-            module, candidate_raw, role="candidate"
-        )
+        # Step 3: the evidence names the evaluation the module pins.
+        identity = evidence_identity_issues(module, incumbent_norm, "incumbent")
+        identity.extend(evidence_identity_issues(module, candidate_norm, "candidate"))
+        if identity:
+            _coded_failure(
+                "evidence_mismatch",
+                "a bundle's evaluation block is missing or differs from what the module pins",
+                identity,
+                warnings,
+                args.json,
+            )
 
-        warnings = cli_warnings + _qualify_issues(str(incumbent_path), incumbent_warnings)
-        warnings.extend(_qualify_issues(str(candidate_path), candidate_warnings))
-
+        # Step 4: the evidence is in one form and ready for a decision.
+        incumbent, incumbent_readiness = prepare_measurement_bundle(module, incumbent_raw, role="incumbent")
+        candidate, candidate_readiness = prepare_measurement_bundle(module, candidate_raw, role="candidate")
         readiness_issues = _qualify_issues(str(incumbent_path), incumbent_readiness)
         readiness_issues.extend(_qualify_issues(str(candidate_path), candidate_readiness))
+        readiness_issues.extend(
+            _qualify_issues(f"{incumbent_path} and {candidate_path}", pair_readiness_issues(module, incumbent, candidate))
+        )
         if readiness_issues:
             diag = {
                 "ok": False,
@@ -195,6 +205,7 @@ def main() -> None:
             print(json.dumps(diag, indent=2))
             raise SystemExit(2)
 
+        # Step 5: the statistics.
         decision, evidence = epsilon_pareto_gate(
             incumbent=incumbent,
             candidate=candidate,

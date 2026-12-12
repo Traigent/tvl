@@ -1,6 +1,6 @@
-# Example: Empty Domain Error (E1002)
+# Example: Empty Domain Error (`empty_domain`)
 # Per spec: Empty enum domain is a hard error for CLI, warning for LSP.
-# This spec should FAIL validation with error code E1002.
+# This spec should FAIL validation with the error `empty_domain`.
 
 tvl:
   module: corp.validation.empty_domain_error
@@ -15,7 +15,7 @@ tvars:
   # ERROR: Empty enum domain
   - name: model
     type: enum[str]
-    domain: []              # E1002: empty_domain
+    domain: []              # empty_domain
 
   # Valid TVAR for comparison
   - name: temperature
@@ -43,5 +43,5 @@ exploration:
     type: grid
 
 # Expected validation result:
-# - Error: E1002 empty_domain at tvars[0].domain
+# - Error: empty_domain at tvars.0.domain
 # - Severity: error (CLI), warning (LSP)

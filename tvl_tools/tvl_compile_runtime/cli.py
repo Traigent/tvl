@@ -25,10 +25,8 @@ from tvl.runtime import (
     compile_runtime_document,
 )
 from tvl_tools.cli_utils import add_common_args, format_issue_line, get_format, load_yaml_safely, print_output, add_version_arg
-from tvl.diagnostics import closed_lint_issue, closed_schema_issues, runtime_syntax_issues
-from tvl.lints import lint_module, lint_pack
+from tvl.runtime_compose import check_runtime_inputs
 from tvl.runtime_projection import token_map_template
-from tvl.schema import pack_validator, validator
 
 
 def text_renderer(data: Dict[str, Any]) -> None:
@@ -100,7 +98,7 @@ def run_cli(
         description="Compile a TVL module or pack into version-tagged runtime contract and local artifacts"
     )
     add_version_arg(parser)
-    parser.add_argument("file", type=Path, help="Path to TVL 1.3, 1.4 or 1.5 module or pack YAML")
+    parser.add_argument("file", type=Path, help="Path to TVL runtime module or pack YAML (1.3 to 1.9)")
     parser.add_argument("--token-map", type=Path, help="Path to tvl-token-map/1 JSON")
     parser.add_argument("--out-dir", type=Path, help="Output directory for compiled artifacts")
     parser.add_argument("--emit-token-map-template", action="store_true",
@@ -128,16 +126,7 @@ def run_cli(
 
         # RFC 0003 §11.5 steps in order: schema validation and lints come before the
         # token map and checker registry are read.
-        for document in [doc, *pack_docs]:
-            is_pack = "pack" in document and "tvl" not in document
-            v = pack_validator() if is_pack else validator()
-            issues = runtime_syntax_issues(document) or closed_schema_issues(v.iter_errors(document))
-            if not issues:
-                issues = lint_pack(document) if is_pack else lint_module(document)
-            errors = [issue for issue in issues if issue.get("severity") == "error"]
-            if errors:
-                issue = closed_lint_issue(errors[0])
-                raise RuntimeClosedError(issue["code"], path=issue["path"], message=issue["message"])
+        check_runtime_inputs(doc, pack_docs)
 
         if args.emit_token_map_template:
             result = token_map_template([doc, *pack_docs])

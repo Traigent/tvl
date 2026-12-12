@@ -1,0 +1,17 @@
+case_format: tvl-gate-case/1
+id: P51
+description: 'library: an evidence name the module does not declare is refused'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+kind: library
+calls:
+- changes:
+    candidate.bundle.yml:
+      objective_values:
+        extra_metric:
+          mean: 1
+          std: 1
+          n: 5
+  issue_code: unknown_evidence_name
+expected:
+  raises: SchemaError

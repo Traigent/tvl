@@ -1,0 +1,65 @@
+case_format: tvl-runtime-case/1
+family: composition
+description: a raw meet of two modules that differ in a section other than requirements,
+  monitors and responses is refused; it is an overlay's job
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#25
+base:
+  tvl:
+    module: conformance.runtime
+  tvl_version: '1.3'
+  environment:
+    snapshot_id: '2026-10-16T00:00:00Z'
+  evaluation_set:
+    dataset: test://runtime
+  tvars:
+  - name: model
+    type: enum[str]
+    domain:
+    - small
+    - large
+  objectives:
+  - name: quality
+    direction: maximize
+  promotion_policy:
+    dominance: epsilon_pareto
+    alpha: 0.05
+    min_effect:
+      quality: 0.02
+  requirements: []
+  monitors: []
+  constraints:
+    structural:
+    - expr: model = 'small'
+overlay:
+  tvl:
+    module: conformance.runtime
+  tvl_version: '1.3'
+  environment:
+    snapshot_id: '2026-10-16T00:00:00Z'
+  evaluation_set:
+    dataset: test://runtime
+  tvars:
+  - name: model
+    type: enum[str]
+    domain:
+    - small
+    - large
+  objectives:
+  - name: quality
+    direction: maximize
+  promotion_policy:
+    dominance: epsilon_pareto
+    alpha: 0.05
+    min_effect:
+      quality: 0.02
+  requirements: []
+  monitors: []
+  constraints:
+    structural:
+    - expr: model = 'large'
+input:
+  kind: compose
+  operation: meet
+expected:
+  error: meet_incompatible_sections

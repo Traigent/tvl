@@ -1,0 +1,14 @@
+id: K06a
+description: "x < 1e309 is over the exponent limit of 308"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: x, type: float, domain: {range: [0.0, 1.0], resolution: 0.5}}
+structural:
+  - "x < 1e309"
+expect:
+  structural: {exit: 2, status: error, code: invalid_structural_expression}
+  validate: {error_codes: [invalid_structural_expression]}
+  configs:
+    - assignments: {x: 0.5}
+      ok: false
+      codes: [invalid_structural_expression]

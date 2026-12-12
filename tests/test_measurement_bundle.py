@@ -37,6 +37,7 @@ measurement_module = _load_module("tvl.measurement", "measurement.py")
 
 prepare_measurement_bundle = measurement_module.prepare_measurement_bundle
 validate_measurement = measurement_module.validate_measurement
+SchemaError = sys.modules["tvl.errors"].SchemaError
 
 
 def _base_module() -> Dict[str, Any]:
@@ -69,6 +70,7 @@ class MeasurementBundleTests(unittest.TestCase):
     def test_prepare_measurement_bundle_canonical_ready(self) -> None:
         module = _base_module()
         measurement = {
+            "module_id": "corp.validation.measurement",
             "objective_values": {
                 "quality": {"mean": 0.82, "std": 0.04, "n": 100},
             },
@@ -77,32 +79,23 @@ class MeasurementBundleTests(unittest.TestCase):
             },
         }
 
-        normalized, warnings, readiness = prepare_measurement_bundle(module, measurement)
-        self.assertEqual({}, normalized.get("legacy_objectives", {}))
-        self.assertFalse(warnings)
+        normalized, readiness = prepare_measurement_bundle(module, measurement)
+        self.assertEqual(measurement, normalized)
         self.assertFalse(readiness)
 
-    def test_prepare_measurement_bundle_legacy_warns(self) -> None:
+    def test_the_earlier_legacy_maps_are_schema_errors_not_converted(self) -> None:
         module = _base_module()
         measurement = {
-            "objectives": {
-                "quality": {"observed": 0.82, "delta": 0.02, "p_value": 0.01},
-            },
-            "chance": {
-                "latency_slo": {"observed": 0.01, "trials": 100},
-            },
+            "objectives": {"quality": {"observed": 0.82, "delta": 0.02, "p_value": 0.01}},
+            "chance": {"latency_slo": {"observed": 0.01, "trials": 100}},
             "summary": {"trials": 100},
+            "objective_values": {},
         }
-
-        normalized, warnings, readiness = prepare_measurement_bundle(module, measurement)
-        warning_codes = {warning["code"] for warning in warnings}
-        readiness_codes = {issue["code"] for issue in readiness}
-
-        self.assertIn("deprecated_measurement_objectives", warning_codes)
-        self.assertIn("deprecated_measurement_chance", warning_codes)
-        self.assertEqual({"violations": 1, "trials": 100}, normalized["chance_outcomes"]["latency_slo"])
-        self.assertIn("missing_statistical_evidence", readiness_codes)
-        self.assertNotIn("missing_chance_counts", readiness_codes)
+        with self.assertRaises(SchemaError) as caught:
+            prepare_measurement_bundle(module, measurement)
+        paths = {issue["path"] for issue in caught.exception.issues}
+        self.assertEqual({"(bundle)"}, paths)
+        self.assertNotIn("0.82", str(caught.exception))
 
     @unittest.skipUnless(measurement_module.SCIPY_AVAILABLE, "scipy not available")
     def test_validate_measurement_uses_violation_rate_gate(self) -> None:

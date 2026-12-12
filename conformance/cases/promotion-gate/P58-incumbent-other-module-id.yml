@@ -1,0 +1,16 @@
+case_format: tvl-gate-case/1
+id: P58
+description: the incumbent bundle names another module
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  incumbent.bundle.yml:
+    module_id: other.module
+expected:
+  exit_code: 2
+  code: evidence_mismatch
+  absent:
+  - decision
+  issues:
+  - code: evidence_mismatch
+    path: incumbent.module_id

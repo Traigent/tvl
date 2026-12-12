@@ -379,7 +379,9 @@ def test_injected_genuine_bug_propagates(
     def boom(*_args, **_kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(cli, target, boom)
+    # lint_module is now called by the shared input check in tvl.runtime_compose, not by the command module
+    owner = cli if target == "compile_runtime_document" else sys.modules["tvl.runtime_compose"]
+    monkeypatch.setattr(owner, target, boom)
     with pytest.raises(RuntimeError, match="boom"):
         cli.run_cli(argv)
 
@@ -401,11 +403,12 @@ def test_bases_are_valid_documents(tmp_path: Path, base_index: int) -> None:
 
 
 # Structural constraints hold their literals inside a string, so the numeric-leaf sweep cannot reach them.
+# A literal beyond 40 significant digits is refused by the parser (RFC 0015 section 2.7).
 STRUCTURAL_EXPRS = [
-    (f"x <= {BIG}", "constraint_value_out_of_domain", "le"),
-    (f"x >= -{BIG}", "constraint_value_out_of_domain", "ge_negative"),
-    (f"x in {{{BIG}}}", "constraint_value_out_of_domain", "in_set"),
-    (f"-{BIG} <= x <= 2", "constraint_value_out_of_domain", "interval"),
+    (f"x <= {BIG}", "invalid_structural_expression", "le"),
+    (f"x >= -{BIG}", "invalid_structural_expression", "ge_negative"),
+    (f"x in {{{BIG}}}", "invalid_structural_expression", "in_set"),
+    (f"-{BIG} <= x <= 2", "invalid_structural_expression", "interval"),
 ]
 
 
@@ -525,7 +528,7 @@ def _error_codes(module: dict) -> list:
 VALID_BOUNDARY_CASES = [
     (0, 10**17 + 1, "x <= 100000000000000001"),
     (0, 2**53 + 1, "x <= 9007199254740993"),
-    (0, 2**53 + 1, "x == 9007199254740993"),
+    (0, 2**53 + 1, "x = 9007199254740993"),
     (-(2**53 + 1), 0, "x >= -9007199254740993"),
 ]
 
@@ -539,12 +542,19 @@ def test_int_literal_equal_to_a_binary64_range_bound_is_not_rejected(lo: int, hi
     "lo,hi,expr",
     [
         (0, 2**53, "x <= 9007199254740995"),  # 2**53+3 is beyond the bound 2**53: still rejected
-        (0, 2**53, f"x <= {BIG}"),  # beyond the float range: a coded issue, not an exception
+        (0, 2**53, "x <= " + "9" * 40),  # 40 digits is within the literal limit and far beyond the bound
     ],
-    ids=["2p53_plus3_le", "beyond_float_le"],
+    ids=["2p53_plus3_le", "forty_digits_le"],
 )
-def test_int_literal_beyond_a_range_bound_is_still_rejected(lo: int, hi: int, expr: str) -> None:
-    assert _error_codes(_int_range_module(lo, hi, expr)) == ["constraint_value_out_of_domain"]
+def test_int_literal_beyond_a_range_bound_is_a_bound_not_a_value(lo: int, hi: int, expr: str) -> None:
+    # An ordering compares with a bound, not with a value of the domain: only equality and
+    # membership are checked against the domain (RFC 0015 section 2.7, order of classes).
+    assert _error_codes(_int_range_module(lo, hi, expr)) == []
+    assert _error_codes(_int_range_module(lo, hi, expr.replace("<=", "=", 1))) == ["constraint_value_out_of_domain"]
+
+
+def test_int_literal_beyond_the_digit_limit_is_a_coded_parse_issue() -> None:
+    assert _error_codes(_int_range_module(0, 2**53, f"x <= {BIG}")) == ["invalid_structural_expression"]
 
 
 def _single_error_message(module: dict, code: str) -> str:
@@ -571,3 +581,28 @@ def test_convergence_threshold_beyond_the_float_range_names_the_float_range(valu
     base["module"]["exploration"]["convergence"]["threshold"] = value
     message = _single_error_message(base["module"], "invalid_convergence_threshold")
     assert message == "hypervolume_improvement convergence requires a threshold > 0 within the float range"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "extra: 2020-01-01",
+        "extra: !!set {a, b}",
+        "extra: !!binary aGk=",
+        "5: x",
+        "extra: {2020-01-01: y}",
+    ],
+    ids=["date", "set", "binary", "int-key", "date-key"],
+)
+def test_token_map_value_json_cannot_carry_is_a_coded_alias_error(tmp_path: Path, extra: str) -> None:
+    base = _numbers_base()
+    module = tmp_path / "module.yml"
+    module.write_text(json.dumps(base["module"]), encoding="utf-8")
+    tokens = tmp_path / "tokens.yml"
+    entries = "\n".join(f"  - {json.dumps(entry)}" for entry in base["tokens"]["tokens"])
+    tokens.write_text(f"format: tvl-token-map/1\n{extra}\ntokens:\n{entries}\n", encoding="utf-8")
+    code, result = cli.run_cli(
+        [str(module), "--token-map", str(tokens), "--out-dir", str(tmp_path / "out"), "--format", "json"]
+    )
+    assert code == 2
+    assert [(i["code"], i["path"]) for i in result["issues"]] == [("runtime_unresolved_alias", ["tokens"])]

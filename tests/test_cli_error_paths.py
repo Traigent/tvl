@@ -20,6 +20,7 @@ import yaml
 
 from tvl_tools.tvl_compose import cli as compose_cli
 from tvl_tools.tvl_config_validate import cli as config_validate_cli
+from tests.gate_inputs import write_inputs
 from tvl_tools.tvl_ci_gate import cli as ci_gate_cli
 from tvl_tools.tvl_check_structural import cli as check_structural_cli
 from tvl_tools.tvl_check_operational import cli as check_operational_cli
@@ -39,18 +40,11 @@ def test_ci_gate_fails_closed_when_strict_calibration_evidence_is_unsupported(
         / "validation-phase6-cvars"
         / "cvar-policies-happy.tvl.yml"
     )
-    incumbent_path = tmp_path / "incumbent.yml"
-    candidate_path = tmp_path / "candidate.yml"
-    for path, mean in ((incumbent_path, 0.80), (candidate_path, 0.90)):
-        _write_yaml(
-            path,
-            {
-                "module_id": "corp.validation.cvars_happy",
-                "objective_values": {
-                    "quality": {"mean": mean, "std": 0.04, "n": 100},
-                },
-            },
-        )
+    module = yaml.safe_load(module_path.read_text(encoding="utf-8"))
+    bundles = [
+        {"objective_values": {"quality": {"mean": mean, "std": 0.04, "n": 100}}} for mean in (0.80, 0.90)
+    ]
+    config_path, incumbent_path, candidate_path = write_inputs(module, tmp_path, *bundles)
 
     monkeypatch.setattr(
         "sys.argv",
@@ -59,6 +53,8 @@ def test_ci_gate_fails_closed_when_strict_calibration_evidence_is_unsupported(
             str(module_path),
             str(incumbent_path),
             str(candidate_path),
+            "--config",
+            str(config_path),
             "--json",
         ],
     )
