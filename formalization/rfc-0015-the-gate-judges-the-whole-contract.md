@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **DRAFT** — not accepted; syntax, codes and meaning may change before acceptance |
+| **Status** | **Accepted** 2026-12-13 |
 | **Target language version** | TVL 1.9 (this RFC states breaks; it is not a conservative extension of 1.8) |
 | **Tracking** | to be linked when a pull request exists |
 | **Builds on** | RFC 0001 (Accepted: strict evidence mode, §3.6); RFC 0003 (Accepted: packs and floors, §9.4); RFC 0013 (Accepted: `evaluation_set.holdout`) |
