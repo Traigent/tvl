@@ -42,7 +42,8 @@ jobs:
 
       - name: Run Python test suite
         # One worker per processor: the suite includes generated-case tests that are slow in one process.
-        run: pytest -q -n auto tests
+        # worksteal: an idle worker takes queued tests from a busy one, so slow tests do not pile up on one worker.
+        run: pytest -q -n auto --dist worksteal tests
 
   vscode:
     name: VS Code Extension
