@@ -1,0 +1,14 @@
+id: K14
+description: "retries > 1.5 with retries an int is a type error (T-Cmp), as before"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: retries, type: int, domain: {range: [0, 5]}}
+structural:
+  - "retries > 1.5"
+expect:
+  structural: {exit: 2, status: undecided, code: constraint_type_mismatch}
+  validate: {error_codes: [constraint_type_mismatch]}
+  configs:
+    # The configuration validator refuses the same atom with the solver's code, whatever the value.
+    - {assignments: {retries: 2}, ok: false, codes: [constraint_type_mismatch]}
+    - {assignments: {retries: 0}, ok: false, codes: [constraint_type_mismatch]}

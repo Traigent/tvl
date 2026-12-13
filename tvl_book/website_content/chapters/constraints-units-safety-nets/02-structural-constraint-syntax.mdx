@@ -21,15 +21,14 @@ choose):
 
 | TVL Syntax | Meaning | Avoid |
 |----------------|---------|----------|
-| `model = "gpt-4o"` | Equality | `model == "gpt-4o"` |
+| `model = "gpt-4o"` | Equality | `model == "gpt-4o"` (refused) |
 | `temperature <= 0.5` | Comparison | `params.temperature <= 0.5` |
 | `A and B` | Conjunction | `A && B` |
 | `A or B` | Disjunction | `A \|\| B` |
 | `not A` | Negation | `!A` |
-| `x in {"a", "b"}` | Set membership | `x in ["a", "b"]` |
+| `x in {"a", "b"}` | Set membership | `x in ["a", "b"]` (refused) |
 
-The grammar (`spec/grammar/tvl.ebnf`) uses `=` and `{...}`. The reference parser also accepts `==` and
-`[...]`, but portable specs should not rely on that. A dotted name such as `params.temperature` is valid
+The grammar (`spec/grammar/tvl.ebnf`) uses `=` and `{...}`, and the reference parser refuses `==`, a list after `in`, and `True` or `False` (write `true` and `false`). A dotted name such as `params.temperature` is valid
 only when a TVAR is declared with exactly that name; do not add a prefix to a TVAR name.
 
 ### Expression Form vs Implication Form
@@ -38,7 +37,7 @@ only when a TVAR is declared with exactly that name; do not add a prefix to a TV
 # Fragment: structural constraints only
 constraints:
   structural:
-    # Expression form - always enforced
+    # Expression form - must hold in every allowed configuration
     - expr: "temperature <= 1.0"
 
     # Implication form - when/then (sugar for: not(when) or then)

@@ -31,7 +31,7 @@ constraints:
   structural:
     # Free tier is restricted to cheaper, faster models
     - when: user_tier = "free"
-      then: model_id in ["gpt-3.5-turbo", "claude-3-haiku"]
+      then: model_id in {"gpt-3.5-turbo", "claude-3-haiku"}
 
     # Free tier has lower token limits
     - when: user_tier = "free"

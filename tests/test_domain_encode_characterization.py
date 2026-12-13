@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from fractions import Fraction
 from tvl.model import Domain
 
 
@@ -17,19 +18,13 @@ from tvl.model import Domain
     [
         ("bool", False, 0, int),
         ("bool", True, 1, int),
-        ("bool", 0, 0, int),
-        ("bool", 1, 1, int),
         ("int", -3, -3, int),
         ("int", 0, 0, int),
         ("int", 10**30, 10**30, int),
-        ("int", False, False, bool),
-        ("int", True, True, bool),
         ("float", 0, 0, int),
         ("float", 1, 1000, int),
         ("float", -0.125, -125, int),
         ("float", -0.0, 0, int),
-        ("float", False, 0, int),
-        ("float", True, 1000, int),
     ],
 )
 def test_encode_values_and_return_types(
@@ -40,15 +35,15 @@ def test_encode_values_and_return_types(
     assert type(result) is expected_type
 
 
-@pytest.mark.parametrize("value", [-1, 2, 0.0, 1.0, "true", None, [], {}])
+@pytest.mark.parametrize("value", [-1, 0, 1, 2, 0.0, 1.0, "true", None, [], {}])
 def test_bool_rejects_non_boolean_and_non_binary_integer_values(value: Any) -> None:
     domain = Domain(path="controls.enabled", kind="bool")
     with pytest.raises(ValueError) as caught:
         domain.encode(value)
-    assert str(caught.value) == f"controls.enabled: expected bool, got {value!r}"
+    assert str(caught.value) == f"controls.enabled: expected one of [False, True], got {value!r}"
 
 
-@pytest.mark.parametrize("value", [1.0, "1", None, [], {}])
+@pytest.mark.parametrize("value", [1.5, "1", None, [], {}, True, False, float("inf")])
 def test_int_rejects_non_integer_values(value: Any) -> None:
     domain = Domain(path="controls.count", kind="int")
     with pytest.raises(ValueError) as caught:
@@ -56,7 +51,13 @@ def test_int_rejects_non_integer_values(value: Any) -> None:
     assert str(caught.value) == f"controls.count: expected int, got {value!r}"
 
 
-@pytest.mark.parametrize("value", ["1.0", None, [], {}])
+@pytest.mark.parametrize("value", [1.0, 1e1, Fraction(3)])
+def test_int_takes_an_integral_value_whatever_its_spelling(value: Any) -> None:
+    # Formal semantics section 4.3: a number is typed by its value, so 1.0 is the integer 1.
+    assert Domain(path="controls.count", kind="int").encode(value) == int(value)
+
+
+@pytest.mark.parametrize("value", ["1.0", None, [], {}, True, False])
 def test_float_rejects_non_numeric_values(value: Any) -> None:
     domain = Domain(path="controls.rate", kind="float")
     with pytest.raises(ValueError) as caught:
@@ -70,9 +71,9 @@ def test_float_rejects_non_numeric_values(value: Any) -> None:
         (["strong", "cheap", "strong"], "strong", 0),
         (["strong", "cheap", "strong"], "cheap", 1),
         ([1.0, 0.0, 0.5], 0.5, 2),
-        ([False, 0, True, 1], 0, 0),
-        ([False, 0, True, 1], 1, 2),
-        ([1, 2], True, 0),
+        ([False, 0, True, 1], 0, 1),  # a boolean is not a number (RFC 0015 section 2.10)
+        ([False, 0, True, 1], 1, 3),
+        ([False, 0, True, 1], True, 2),
         ([{"name": "a"}, {"name": "b"}], {"name": "b"}, 1),
         ([[1], [2]], [2], 1),
     ],
@@ -171,8 +172,25 @@ def test_encode_preserves_integer_subclass_identity() -> None:
         pass
 
     value = IntegerValue(1)
-    assert Domain(path="control", kind="bool").encode(value) is value
     assert Domain(path="control", kind="int").encode(value) is value
+    # A bool domain takes only the real booleans; an int subclass is a number.
+    with pytest.raises(ValueError):
+        Domain(path="control", kind="bool").encode(value)
+
+
+def test_one_value_bool_domain_encodes_only_its_value() -> None:
+    domain = Domain(path="control", kind="bool", values=[True])
+    assert domain.encode(True) == 1
+    with pytest.raises(ValueError):
+        domain.encode(False)
+    assert domain.contains(False) is False
+
+
+def test_enum_tuple_members_match_lists_componentwise_and_keep_bools_apart() -> None:
+    domain = Domain(path="control", kind="enum", values=[(1, 3), (True, 3)])
+    assert domain.encode([1, 3]) == 0
+    assert domain.encode((True, 3)) == 1
+    assert domain.contains([1, 4]) is False
 
 
 def test_encode_does_not_enforce_domain_bounds() -> None:

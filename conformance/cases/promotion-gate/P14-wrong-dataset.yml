@@ -1,0 +1,17 @@
+case_format: tvl-gate-case/1
+id: P14
+description: the incumbent was measured on the tuning set
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  incumbent.bundle.yml:
+    evaluation:
+      dataset: demo_tuning
+expected:
+  exit_code: 2
+  code: evidence_mismatch
+  absent:
+  - decision
+  issues:
+  - code: evidence_mismatch
+    path: incumbent.evaluation.dataset

@@ -1,0 +1,13 @@
+case_format: tvl-gate-case/1
+id: P40
+description: a valid candidate with no better evidence is not promoted
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.bundle.yml:
+    objective_values:
+      accuracy:
+        mean: 0.8
+expected:
+  exit_code: 2
+  decision: NoDecision

@@ -6,7 +6,7 @@
   "required": ["assignments"],
   "properties": {
     "config_id": { "type": "string" },
-    "module_id": { "type": "string" },
+    "module_id": { "type": "string", "minLength": 1, "description": "TVL 1.9 (RFC 0015 2.2): the module this configuration is for; the gate refuses a configuration that does not declare it or declares another module." },
     "module_version": { "type": ["string", "number"] },
     "assignments": {
       "type": "object",

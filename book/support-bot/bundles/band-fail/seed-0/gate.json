@@ -14,11 +14,11 @@
         "std_pooled": 0.4014362703302863,
         "t_statistic": 6.484404367403377,
         "df": 139,
-        "p_value_noninf": 7.22675030928599e-10,
-        "p_value_super": 2.1650034254250272e-07,
+        "p_value_noninf": 7.226749796455217e-10,
+        "p_value_super": 2.1650034257697844e-07,
         "p_value_inferior": 0.999999999277325,
         "adjusted_p_noninf": null,
-        "adjusted_p_super": 4.3300068508500544e-07,
+        "adjusted_p_super": 4.330006851539569e-07,
         "adjusted_p_inferior": 1.0,
         "epsilon": 0.02,
         "verdict": "superior"
@@ -33,7 +33,7 @@
         "std_pooled": 0.00020462861491274862,
         "t_statistic": 28.36900905540018,
         "df": 139,
-        "p_value_noninf": 1e-300,
+        "p_value_noninf": 5.598040981505147e-60,
         "p_value_super": 1.0,
         "p_value_inferior": 1.0,
         "adjusted_p_noninf": null,
@@ -51,7 +51,7 @@
         "ci_upper": 266.5408082082074,
         "band_lower": 80.0,
         "band_upper": 250.0,
-        "p_value_lower": 1e-300,
+        "p_value_lower": 2.5963419023295646e-92,
         "p_value_upper": 0.9985156324233847,
         "verdict": "out_of_band"
       }

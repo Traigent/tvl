@@ -1,0 +1,45 @@
+case_format: tvl-gate-case/1
+id: P55
+description: 'library: a present but empty chance outcome is malformed, never the zero_trials Error'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+kind: library
+calls:
+- changes:
+    module.tvl.yml: &id001
+      promotion_policy:
+        chance_constraints:
+        - name: harm_rate
+          threshold: 0.05
+          confidence: 0.95
+    incumbent.bundle.yml: &id002
+      chance_outcomes:
+        harm_rate:
+          violations: 1
+          trials: 100
+    candidate.bundle.yml:
+      chance_outcomes:
+        harm_rate: {}
+  issue_code: contradictory_counts
+- changes:
+    module.tvl.yml: *id001
+    incumbent.bundle.yml:
+      chance_outcomes:
+        harm_rate: {}
+    candidate.bundle.yml:
+      chance_outcomes:
+        harm_rate:
+          violations: 0
+          trials: 100
+  issue_code: contradictory_counts
+- changes:
+    module.tvl.yml: *id001
+    incumbent.bundle.yml: *id002
+    candidate.bundle.yml:
+      chance_outcomes:
+        harm_rate:
+          violations: 0
+          trials: 0
+  decision: Error
+expected:
+  raises: SchemaError

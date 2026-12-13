@@ -25,7 +25,7 @@ Where this page and those documents differ, they win.
 | **Denotational semantics** | Done for the core; runtime extensions in §§12–14 | Formal semantics §§3–6 and §9 |
 | **Type soundness** (denotation totality) | Paper proof; Lean proof for the core subset | Theorem 4.1; `type_soundness` in `proofs/TVL/TypeSoundness.lean` |
 | **Decidability** | Paper proofs for finite-domain structural constraints; not mechanized | Theorems 7.1–7.4 |
-| **Encoding soundness** | Paper theorem; Lean proof of a formula-level form | Theorem 8.1, Corollary 8.1; `smt_encoding_soundness`, `satisfiability_preservation` in `proofs/TVL/SMTEncoding.lean` |
+| **Encoding soundness** | Paper theorem; Lean proof of a formula-level form, conditional on a typed, well-formed decoder (hypotheses met by the example in `proofs/TVL/SMTWitness.lean`; domain assertions, precision alignment and Lemma 8.1 are not mechanized) | Theorem 8.1, Corollary 8.1; `smt_encoding_soundness`, `satisfiability_preservation` in `proofs/TVL/SMTEncoding.lean` |
 | **ε-dominance composition** | Paper proof; Lean proof | Lemma 9.2; `normalized_diff_composition` in `proofs/TVL/Dominance.lean` |
 | **Promotion correctness** | Scoped statement; not mechanized | Proposition 9.1; listed as future work in `PROOF_SUMMARY.md` |
 | **Runtime extensions** (TVL 1.3–1.5) | Lean results, each classed by strength; two statements are OPEN (not proved) | `PROOF_SUMMARY.md`, sections "Runtime (TVL 1.3)", "RFC 0004" and "RFC 0005"; `proofs/TVL/Gate.lean`, `proofs/TVL/Runtime/` |

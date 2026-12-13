@@ -13,7 +13,9 @@ import sys
 import pytest
 import yaml
 
+from tests.gate_inputs import evaluation_block, write_inputs
 from tvl.canonical import RuntimeClosedError
+from tvl.configuration import config_digest
 from tvl.lints import lint_module
 from tvl.runtime_compiler import compile_runtime_document
 from tvl.runtime_compose import compose_runtime_documents
@@ -316,8 +318,10 @@ def test_measurement_not_ready_exit_changes_only_for_13_constructs(tmp_path, mon
             doc.pop(key, None)
     doc["tvl_version"] = version
     module = write_doc(tmp_path, doc)
-    config = write_doc(tmp_path, {"module_id": doc["tvl"]["module"], "assignments": {"model": "m_small"}}, "config.yml")
-    measurement = write_doc(tmp_path, {"objectives": {"quality": {"observed": 0.8}}}, "measurement.yml")
+    assignments = {"model": "m_small"}
+    config = write_doc(tmp_path, {"module_id": doc["tvl"]["module"], "assignments": assignments}, "config.yml")
+    evaluation = evaluation_block(doc, config_digest({"assignments": assignments}))
+    measurement = write_doc(tmp_path, {"module_id": "another.module", "evaluation": evaluation, "objective_values": {"quality": {"samples": [0.8, 0.8]}}}, "measurement.yml")
     code, out, _ = invoke("tvl-measure-validate", [str(module), str(config), str(measurement)], monkeypatch)
     assert "Promotion-ready: no" in out
     assert code == expected
@@ -326,9 +330,12 @@ def test_measurement_not_ready_exit_changes_only_for_13_constructs(tmp_path, mon
 def test_ci_gate_reason_comes_from_summary(tmp_path, monkeypatch) -> None:
     doc = example(1)
     module = write_doc(tmp_path, doc)
-    incumbent = write_doc(tmp_path, {"objective_values": {"quality": {"samples": [0.49, 0.51] * 15}}}, "inc.yml")
-    candidate = write_doc(tmp_path, {"objective_values": {"quality": {"samples": [0.89, 0.91] * 15}}}, "cand.yml")
-    code, out, _ = invoke("tvl-ci-gate", [str(module), str(incumbent), str(candidate)], monkeypatch)
+    config, incumbent, candidate = write_inputs(
+        doc, tmp_path,
+        {"objective_values": {"quality": {"samples": [0.49, 0.51] * 15}}},
+        {"objective_values": {"quality": {"samples": [0.89, 0.91] * 15}}},
+    )
+    code, out, _ = invoke("tvl-ci-gate", [str(module), str(incumbent), str(candidate), "--config", str(config)], monkeypatch)
     assert code == 0
     assert "Reason: " in out and not any(line.rstrip() == "Reason:" for line in out.splitlines())
     assert "quality" not in next(line for line in out.splitlines() if line.startswith("Reason:"))

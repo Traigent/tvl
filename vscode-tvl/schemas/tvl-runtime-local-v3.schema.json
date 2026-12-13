@@ -161,28 +161,28 @@
   "$defs": {
     "RuntimeIdent": {
       "type": "string",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?!\n)$"
     },
     "ModuleIdent": {
       "type": "string",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$"
     },
     "Ref": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      "pattern": "^[A-Za-z0-9_-]{1,128}(?!\n)$"
     },
     "Fingerprint": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}(?!\n)$"
     },
     "DecimalString": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?$"
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]*[1-9])?(?!\n)$"
     },
     "CodeIdent": {
       "type": "string",
       "maxLength": 128,
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$"
     },
     "TokenEntry": {
       "type": "object",
@@ -217,7 +217,7 @@
             },
             {
               "type": "string",
-              "pattern": "^customer:[0-9a-f]{64}$"
+              "pattern": "^customer:[0-9a-f]{64}(?!\n)$"
             }
           ]
         }
@@ -423,7 +423,7 @@
             },
             {
               "type": "string",
-              "pattern": "^customer:[A-Za-z_][A-Za-z0-9_]*$"
+              "pattern": "^customer:[A-Za-z_][A-Za-z0-9_]*(?!\n)$"
             }
           ]
         },

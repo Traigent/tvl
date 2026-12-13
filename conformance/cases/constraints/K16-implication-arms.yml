@@ -1,0 +1,15 @@
+id: K16
+description: "each of when and then is parsed alone: a when that closes a parenthesis it never opened is a parse error in every tool"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: x, type: int, domain: {set: [1, 2]}}
+structural:
+  - {when: "x = 1) or (x = 2", then: "x = 1"}
+expect:
+  structural: {exit: 2, status: error, code: invalid_structural_expression}
+  validate: {error_codes: [invalid_structural_expression]}
+  issues:
+    - [invalid_structural_expression, 0, [constraints, structural, 0, when]]
+  configs:
+    - {assignments: {x: 2}, ok: false, codes: [invalid_structural_expression]}
+    - {assignments: {x: 1}, ok: false, codes: [invalid_structural_expression]}

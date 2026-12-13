@@ -1,4 +1,4 @@
-"""Regression: numeric-enum inequality constraints assumed index order == value order.
+"""Regression: numeric-enum inequality constraints assumed index order = value order.
 
 The `<`/`<=`/`>`/`>=` encoder in `_atom_literal` built the set of indices whose
 VALUE satisfies the comparison, then constrained `var <= max(allowed)` (or

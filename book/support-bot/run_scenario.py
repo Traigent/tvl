@@ -7,7 +7,8 @@
 For a scenario this script
   1. writes an incumbent bundle and a candidate bundle (evaluate.py; SYNTHETIC),
   2. runs `tvl-measure-validate` on each bundle with its configuration,
-  3. runs `tvl-ci-gate <module> <incumbent> <candidate> --json` and reports its decision.
+  3. runs `tvl-ci-gate <module> <incumbent> <candidate> --config <candidate-config> --json` and
+     reports its decision.
 
 The tools are run as separate processes, exactly as a reader would run them.
 Run it from the repository root.
@@ -157,14 +158,17 @@ def run_scenario(name: str, seed: int, out_root: Path = DEFAULT_OUT, verbose: bo
                   + (f"  operational={report.get('operational')}" if report.get("operational") else "")
                   + (f"  chance={report.get('chance')}" if report.get("chance") else ""))
 
-    proc = _run("tvl_tools.tvl_ci_gate.cli", [rel(module_path), rel(inc_b), rel(cand_b), "--json"])
+    proc = _run("tvl_tools.tvl_ci_gate.cli",
+                [rel(module_path), rel(inc_b), rel(cand_b), "--config", rel(cand_cfg), "--json"])
     gate = json.loads(proc.stdout)
     (out / "gate.json").write_text(proc.stdout, encoding="utf-8")
+    if "decision" not in gate:  # a refusal (invalid configuration, evidence mismatch, readiness): no decision
+        raise SystemExit(f"tvl-ci-gate gave no decision: {gate.get('error')}")
     summary = gate["evidence"]["summary"]
     result.update(gate_exit=proc.returncode, decision=gate["decision"],
                   reason=summary["decision_reason"], evidence=gate["evidence"])
     if verbose:
-        print(f"$ tvl-ci-gate {rel(module_path)} {rel(inc_b)} {rel(cand_b)} --json")
+        print(f"$ tvl-ci-gate {rel(module_path)} {rel(inc_b)} {rel(cand_b)} --config {rel(cand_cfg)} --json")
         print(f"  exit {proc.returncode}  decision={gate['decision']}")
         print(f"  reason: {summary['decision_reason']}")
         for oname, o in gate["evidence"]["per_objective"].items():

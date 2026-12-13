@@ -99,13 +99,13 @@ def test_derived_expression_normal_still_parses() -> None:
 
 
 def test_structural_nested_parens_raise_parse_error() -> None:
-    text = "(" * 400 + "x == 1" + ")" * 400
+    text = "(" * 400 + "x = 1" + ")" * 400
     with pytest.raises(StructuralParseError):
         parse_expression(text)
 
 
 def test_structural_chained_not_raise_parse_error() -> None:
-    text = "not " * 2000 + "x == 1"
+    text = "not " * 2000 + "x = 1"
     with pytest.raises(StructuralParseError):
         parse_expression(text)
 
@@ -118,7 +118,7 @@ def test_structural_dnf_blowup_raises_parse_error() -> None:
 
 
 def test_structural_normal_expression_still_parses() -> None:
-    dnf = parse_expression("x == 1 or y == 2")
+    dnf = parse_expression("x = 1 or y = 2")
     assert len(dnf.clauses) == 2
 
 

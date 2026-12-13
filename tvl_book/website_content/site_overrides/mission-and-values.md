@@ -19,7 +19,7 @@ decisions are grounded in transparent evidence.
 ## Core Principles
 
 1. **Governed Adaptation**  
-   Configuration must evolve, but never silently. Promotion gates, audit trails, and deterministic exports are
+   Configuration must evolve, but never silently. Promotion gates, audit trails, and reproducible checks are
    first-class citizens in every workflow.
 
 2. **Type-Safe Configuration**  

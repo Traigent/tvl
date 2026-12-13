@@ -1,6 +1,6 @@
-# Example: Chance Constraint with Invalid Threshold (E5005)
+# Example: Chance Constraint with Invalid Threshold (`invalid_chance_threshold`)
 # Per spec: threshold must be in [0, 1].
-# This spec should FAIL validation with error code E5005.
+# This spec should FAIL validation with the error `invalid_chance_threshold`.
 
 tvl:
   module: corp.validation.chance_invalid_threshold
@@ -34,7 +34,7 @@ promotion_policy:
   chance_constraints:
     # ERROR: Invalid threshold (> 1)
     - name: safety_violation
-      threshold: 1.5        # E5005: threshold must be in [0, 1]
+      threshold: 1.5        # invalid_chance_threshold: threshold must be in [0, 1]
       confidence: 0.95
 
 exploration:
@@ -42,5 +42,5 @@ exploration:
     type: grid
 
 # Expected validation result:
-# - Error: E5005 invalid_chance_threshold at promotion_policy.chance_constraints[0].threshold
-# - Message: "Chance constraint threshold (1.5) must be in range [0, 1]"
+# - Error: invalid_chance_threshold at promotion_policy.chance_constraints.0.threshold
+# - Message: "chance constraint threshold must be in [0, 1]"

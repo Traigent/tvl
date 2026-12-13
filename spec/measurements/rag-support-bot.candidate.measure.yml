@@ -1,6 +1,11 @@
 bundle_id: rag-support-bot.candidate-2024-10-10
 config_id: rag-support-bot.default
 module_id: corp.support.rag_bot
+evaluation:
+  dataset: s3://datasets/support-tickets/dev.jsonl
+  seed: 2024
+  snapshot_id: "2024-02-15T00:00:00Z"
+  config_digest: "a704ffc245fd463c06fb9798bc7c87b0e73d6066ff0e8e2d8a3d611d4a885f3b"
 objective_values:
   quality:
     mean: 0.82

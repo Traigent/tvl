@@ -26,7 +26,7 @@ The TVL toolchain provides focused CLI tools for validation and CI integration:
 | `tvl-check-operational` | Static check of operational preconditions against `env.context.*` (`constraints.derived`) and budgets |
 | `tvl-config-validate` | Check a configuration assignment against spec domains |
 | `tvl-measure-validate` | Validate measurements against spec + promotion policy |
-| `tvl-ci-gate` | Offline promotion gate for CI: runs the gate on incumbent and candidate measurements and reports the decision and its evidence |
+| `tvl-ci-gate` | Offline promotion gate for CI: checks the candidate's configuration (`--config`) against the module, checks that both bundles name the module's pinned evaluation, runs the gate on incumbent and candidate measurements and reports the decision and its evidence. It exits 0 only for `Promote` |
 | `tvl-compose` | Flatten overlay files into one TVL module (add `--validate`, or run `tvl-validate`, to check the result) |
 
 <ConceptCallout title="Install the CLI Once" tone="info">

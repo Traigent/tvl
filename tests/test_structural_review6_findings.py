@@ -63,7 +63,7 @@ _REVERSED_TUPLE = """
             - {{set: [1]}}
     constraints:
       structural:
-        - expr: "t == ({hi}, 1)"
+        - expr: "t = ({hi}, 1)"
 """
 
 
@@ -223,7 +223,7 @@ def test_small_shared_tuple_still_solves_with_the_shared_witness(solver):
 def test_large_flat_enum_is_not_charged_against_the_value_budget(solver):
     module = {
         "tvars": [{"name": "x", "type": "enum[int]", "domain": list(range(20_000))}],
-        "constraints": {"structural": [{"expr": "x == 19999"}]},
+        "constraints": {"structural": [{"expr": "x = 19999"}]},
     }
     result = check_structural(module)
     assert result.ok is True

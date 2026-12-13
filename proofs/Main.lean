@@ -1,5 +1,7 @@
 import TVL.TypeSoundness
 import TVL.SMTEncoding
+import TVL.SMTWitness
+import TVL.HypothesisInstances
 import TVL.Dominance
 import TVL.OPALCore
 import TVL.Gate

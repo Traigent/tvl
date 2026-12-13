@@ -1,0 +1,13 @@
+id: K07b
+description: "a literal of 40 significant digits is accepted (leading zeros do not count)"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: x, type: float, domain: {range: [0.0, 1.0], resolution: 0.5}}
+structural:
+  - "x < 0.001111111111111111111111111111111111111111"
+expect:
+  structural: {exit: 0, status: passed}
+  validate: {error_codes: []}
+  configs:
+    - {assignments: {x: 0.0}, ok: true}
+    - {assignments: {x: 0.5}, ok: false, codes: [constraint_failed]}

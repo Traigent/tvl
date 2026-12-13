@@ -45,7 +45,7 @@
     },
     "tvl_version": {
       "type": ["string", "number"],
-      "description": "Declared language version; runtime lints require 1.8 for requirements and Realizations (RFC 0013), 1.7 (DRAFT, RFC 0011 Part A and RFC 0012) for external and schedule triggers, admit, protects and closure_scope, 1.5 for breach persistence and census aggregates, 1.4 for reactive outcomes and guards, otherwise 1.3, 1.4 or 1.5."
+      "description": "Declared language version, a quoted string. The language version is 1.9 and everything keyed to 1.8 holds for 1.9; runtime lints require 1.8 or 1.9 for requirements and Realizations (RFC 0013), 1.7 (DRAFT, RFC 0011 Part A and RFC 0012) for external and schedule triggers, admit, protects and closure_scope, 1.5 for breach persistence and census aggregates, 1.4 for reactive outcomes and guards, otherwise any of 1.3, 1.4, 1.5, 1.7, 1.8 or 1.9."
     },
     "environment": {
       "type": "object",
@@ -100,7 +100,7 @@
           "properties": {
             "dataset": { "type": "string", "minLength": 1 },
             "seed": { "type": "integer" },
-            "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}(?!\n)$" },
             "examples": { "type": "integer", "minimum": 0 },
             "sealed": { "type": "boolean" }
           }
@@ -174,8 +174,8 @@
               }
             },
             "oneOf": [
-              { "required": ["when", "then"] },
-              { "required": ["expr"] }
+              { "required": ["when", "then"], "maxProperties": 2 },
+              { "required": ["expr"], "maxProperties": 1 }
             ]
           }
         },
@@ -285,7 +285,7 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$"
               },
               "description": "TVL 1.2 (RFC 0002 §3.2 item 11): the ordered value covered under the 'signal_inputs' freshness-context key — the input-key list the calibration held fixed. A composite-bound threshold whose governing SignalUse has non-empty inputs requires this to be present (in hash_covered_context) AND equal to the use-site ordered input list (unbound_signal_inputs)."
             }
@@ -429,12 +429,12 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$",
           "description": "Unique TVAR identifier; dotted names allowed for nested structures (§III.A). Pattern is the single normative Ident grammar (RFC 0001 §3.7(2)) — previously unpatterned, which let TVAR names bypass the shared-namespace lexical rule the 1.1 declarations enforce."
         },
         "type": {
           "type": "string",
-          "pattern": "^(bool|int|float|enum\\[(str|int|float)\\]|tuple\\[.+\\]|callable\\[[A-Za-z0-9_.-]+\\])$",
+          "pattern": "^(bool|int|float|enum\\[(str|int|float)\\]|tuple\\[.+\\]|callable\\[[A-Za-z0-9_.-]+\\])(?!\n)$",
           "description": "Declared TVAR type. TVL 1.0 supports primitive, enum, tuple, and `callable[ProtoId]` forms. Enum domains enforce the declared element type for arrays and sets; registry references are resolved separately. JSON Schema treats integral numbers such as 3.0 as integers; lint additionally checks Python literal types (`invalid_enum_domain`)."
         },
         "domain": {
@@ -449,9 +449,9 @@
       "additionalProperties": false,
       "description": "TVL 1.1 (RFC 0001 §3.7(6)): optional ownership metadata (node/agent/workflow). Informational — metadata layer (§1.5.3).",
       "properties": {
-        "node": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
-        "agent": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
-        "workflow": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" }
+        "node": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
+        "agent": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
+        "workflow": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" }
       }
     },
     "CVarDecl": {
@@ -462,12 +462,12 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$",
           "description": "Unique name in the shared tvars ∪ cvars ∪ policies namespace."
         },
         "type": {
           "type": "string",
-          "pattern": "^(bool|int|float|enum\\[(str|int|float)\\])$",
+          "pattern": "^(bool|int|float|enum\\[(str|int|float)\\])(?!\n)$",
           "description": "Declared CVAR type (primitive or enum; tuple/callable deferred)."
         },
         "domain": {
@@ -479,13 +479,13 @@
           "additionalProperties": false,
           "required": ["source"],
           "properties": {
-            "source": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
-            "signal": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
-            "calibrator": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
+            "source": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
+            "signal": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
+            "calibrator": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
             "depends_on": {
               "type": "array",
               "description": "Tuned parents π ⊆ N_T — a freshness relation, NOT a constraint.",
-              "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" }
+              "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" }
             }
           }
         },
@@ -506,7 +506,7 @@
       "description": "TVL 1.1 (RFC 0001 §3.8): cascade gate. threshold is a namespace reference that MUST resolve to a CVAR (kind-checked by the lints).",
       "properties": {
         "kind": { "const": "margin_below" },
-        "threshold": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" }
+        "threshold": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" }
       }
     },
     "PolicyDecl": {
@@ -515,18 +515,18 @@
       "required": ["name", "kind", "strategy", "stages"],
       "description": "TVL 1.1 (RFC 0001 §3.8): named operational policy. stages are OPAQUE runtime stage identifiers (environment.bindings precedent), NOT namespace references.",
       "properties": {
-        "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
+        "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
         "kind": { "const": "policy" },
         "strategy": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$",
           "description": "Strategy identifier. The schema checks SHAPE only; the v1 strategy REGISTRY (cascade) is enforced by the normative lints — intentional layering."
         },
         "stages": {
           "type": "array",
           "minItems": 1,
           "description": "Opaque runtime stage identifiers, normatively constrained to the TVL Ident grammar per RFC 0001 §3.8 (StageRef ::= Ident; a later relaxation would be non-breaking, a tightening would not).",
-          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" }
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" }
         },
         "gates": {
           "type": "array",
@@ -547,17 +547,17 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$",
           "description": "Unique name in the shared tvars ∪ cvars ∪ policies ∪ composites namespace (N_X). Shadowing/duplication enforced by the lints."
         },
         "kind": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$",
           "description": "Constructor discriminator. The schema checks SHAPE only; the SEALED v1 registry (cascade | ensemble | loop) is enforced by the lints (unknown_composite_kind) so a fourth kind reports the normative diagnostic rather than a generic schema error."
         },
         "placement": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?!\n)$",
           "description": "Cascade only; default post. SHAPE-checked here; the pre|post registry and the kind/placement gate symmetry are enforced by the lints."
         },
         "arms": {
@@ -572,7 +572,7 @@
         },
         "cardinality": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$",
           "description": "Ensemble sampling-form sample count: a namespace reference to a TVAR or CVAR of TVL type int. Required iff |arms| = 1, forbidden if |arms| > 1 (cardinality_arity_mismatch); int-typed (invalid_cardinality_type); k≥1 is resolution-time R9 (invalid_cardinality_value)."
         },
         "aggregate": {
@@ -588,7 +588,7 @@
           "description": "Loop threaded-state keys (content-free identifiers; [] ⟺ pure body).",
           "items": {
             "type": "string",
-            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$"
           }
         },
         "stop": {
@@ -601,7 +601,7 @@
         },
         "pattern": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$",
           "description": "The ONLY surface provenance key (RFC 0002 §3.7/§3.9): a flat sugar key mapping to Provenance.pattern. The full closed Provenance object is expansion-output metadata (SDK-internal) — never surface syntax."
         },
         "parameters": {
@@ -647,8 +647,8 @@
       "required": ["kind", "threshold"],
       "description": "TVL 1.2 (RFC 0002 §3.2): a composite cascade gate. The gate-kind registry (margin_below | signal_below — unknown_gate_kind, reused from RFC 0001), kind/placement symmetry, margin-bearing arm typing, signal requirement, and threshold-as-CVAR/int-or-float are enforced by the lints.",
       "properties": {
-        "kind": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
-        "threshold": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
+        "kind": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?!\n)$" },
+        "threshold": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
         "signal": { "$ref": "#/$defs/SignalSurface" }
       }
     },
@@ -658,7 +658,7 @@
       "required": ["kind"],
       "description": "TVL 1.2 (RFC 0002 §3.2): ensemble aggregation. The aggregate-kind registry (majority_vote | judge_max — unknown_aggregate_kind), the judge requirement (missing_judge iff judge_max), and accept-threshold-as-CVAR are enforced by the lints.",
       "properties": {
-        "kind": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "kind": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?!\n)$" },
         "judge": {
           "$ref": "#/$defs/ArmSurface",
           "description": "REQUIRED iff kind=judge_max; stage- or composite-tagged (missing_judge)."
@@ -672,9 +672,9 @@
       "required": ["kind", "stat", "threshold"],
       "description": "TVL 1.2 (RFC 0002 §3.2): optional ensemble acceptance (either aggregate kind). Acceptance direction is ≥ — deliberately DISTINCT from cascade escalation's <. kind=stat_at_least, stat ∈ {vote_margin, vote_agreement} (registries enforced by the lints); threshold MUST resolve to a CVAR.",
       "properties": {
-        "kind": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
-        "stat": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
-        "threshold": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" }
+        "kind": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?!\n)$" },
+        "stat": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
+        "threshold": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" }
       }
     },
     "StopDecl": {
@@ -683,12 +683,12 @@
       "required": ["kind"],
       "description": "TVL 1.2 (RFC 0002 §3.2): loop stop. The stop-kind registry (signal_accept | external_accept | exhausted — unknown_stop_kind), the per-kind required fields (missing_stop_threshold / missing_stop_signal iff signal_accept; missing_stop_predicate iff external_accept), the signal-input ⊆ state_keys rule (stop_signal_outside_state), and threshold-as-CVAR/int-or-float are enforced by the lints.",
       "properties": {
-        "kind": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
-        "threshold": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
+        "kind": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?!\n)$" },
+        "threshold": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
         "signal": { "$ref": "#/$defs/SignalSurface" },
         "predicate": {
           "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$",
           "description": "REQUIRED iff kind=external_accept: OPAQUE runtime predicate id (StageRef-style — outside P8)."
         }
       }
@@ -870,7 +870,7 @@
             "band": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["target", "test", "alpha"],
+              "required": ["target", "test"],
               "properties": {
                 "target": {
                   "oneOf": [
@@ -909,8 +909,8 @@
                 "alpha": {
                   "type": "number",
                   "exclusiveMinimum": 0,
-                  "maximum": 1,
-                  "description": "Significance level for the band test (0 < alpha ≤ 1)."
+                  "exclusiveMaximum": 0.5,
+                  "description": "Significance level for the band test (0 < alpha < 0.5). When omitted, the promotion policy alpha is used, and that must also be below 0.5. At 0.5 or more the TOST pass rule max(p1, p2) < alpha could hold for a mean on a band edge, which is inconclusive."
                 }
               },
               "description": "Banded objective parameters mirroring Listing 10."
@@ -922,7 +922,7 @@
     },
     "RuntimeIdent": {
       "type": "string",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?!\n)$",
       "description": "TVL 1.3 runtime identifier (plain ident, no dots; RFC 0003 §4.2)."
     },
     "RequirementDecl": {
@@ -964,7 +964,7 @@
       "additionalProperties": false,
       "description": "TVL 1.8 (RFC 0013 §2.4): exactly one of variable or code; checked by lints.",
       "properties": {
-        "variable": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$" },
+        "variable": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*(?!\n)$" },
         "code": { "type": "string" }
       }
     },
@@ -1288,7 +1288,7 @@
               "required": ["every_days", "anchor"],
               "properties": {
                 "every_days": { "type": "integer" },
-                "anchor": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" }
+                "anchor": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z(?!\n)$" }
               }
             }
           }

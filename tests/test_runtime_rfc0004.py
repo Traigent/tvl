@@ -132,7 +132,9 @@ def test_guard_order_and_duplicates_do_not_change_comparison_or_compiled_digest(
     r['only_while'] = r['only_while'] * 2
     r['unless'] = r['unless'] * 3
     composed, _ = compose_runtime_documents(b, o, operation=operation)
-    a, _, _ = compile_runtime_document(b, token_map_doc=tokens(b))
+    # A meet writes its lists in one canonical order (RFC 0015 section 2.5): the reference is the same operation on equal operands.
+    reference, _ = compose_runtime_documents(b, copy.deepcopy(b), operation=operation)
+    a, _, _ = compile_runtime_document(reference, token_map_doc=tokens(b))
     c, _, _ = compile_runtime_document(composed, token_map_doc=tokens(b))
     assert canonical_json_digest(a) == canonical_json_digest(c)
 
@@ -298,7 +300,9 @@ def test_guard_order_reversed_does_not_change_comparison_or_digest(operation):
     r0['unless'] = [{'rule': 'opt', 'state': 'attempt_open'}, {'monitor': 'monitor_other', 'state': 'episode_open'}]
     o = copy.deepcopy(b); o['responses'][0]['rules'][1]['unless'].reverse()
     composed, _ = compose_runtime_documents(b, o, operation=operation)
-    a, _, _ = compile_runtime_document(b, token_map_doc=tokens(b))
+    # A meet writes its lists in one canonical order (RFC 0015 section 2.5): the reference is the same operation on equal operands.
+    reference, _ = compose_runtime_documents(b, copy.deepcopy(b), operation=operation)
+    a, _, _ = compile_runtime_document(reference, token_map_doc=tokens(b))
     c, _, _ = compile_runtime_document(composed, token_map_doc=tokens(b))
     assert canonical_json_digest(a) == canonical_json_digest(c)
 

@@ -52,6 +52,8 @@ input:
     monitor_main:
       n: 1
       k: 2
+      u: 0
+      pl: 0
 expected:
   readiness_issues:
   - missing_monitor_counts

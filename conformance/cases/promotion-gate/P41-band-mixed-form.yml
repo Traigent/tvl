@@ -1,0 +1,41 @@
+case_format: tvl-gate-case/1
+id: P41
+description: 'a banded objective with the incumbent in samples and the candidate in summary form: one
+  form per objective, bands included'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    objectives:
+    - name: accuracy
+      direction: maximize
+    - name: length
+      band:
+        target:
+        - 95
+        - 105
+        test: TOST
+        alpha: 0.05
+  incumbent.bundle.yml:
+    objective_values:
+      length:
+        samples:
+        - 100
+        - 101
+        - 99
+        mean: null
+        std: null
+        n: null
+  candidate.bundle.yml:
+    objective_values:
+      length:
+        mean: 100
+        std: 2
+        n: 50
+expected:
+  exit_code: 2
+  absent:
+  - decision
+  readiness_issues:
+  - code: mixed_evidence_form
+    path: length

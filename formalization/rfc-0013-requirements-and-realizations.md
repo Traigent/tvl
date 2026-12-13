@@ -320,6 +320,10 @@ There is no new mechanism. The gate table and the join are unchanged, except tha
   Realization. If both a chance constraint and a promotion monitor exist on one quantity, the existing
   `chance_constraint_shadowed` warning and the join (`R3:1004`, `L:453-461`) apply as before.
 
+**Evidence identity (RFC 0015 §2.3).** From TVL 1.9 the gate also requires each bundle to carry an `evaluation` block
+(`dataset`, `seed`, `digest`, `snapshot_id`) that names the Holdout declared here when there is one, and the candidate
+bundle a `config_digest`. The block is the producer's declaration, not proof.
+
 ### 2.8 What TVL does not check
 
 That the named code identifier exists or does what is claimed; that the checker is accurate; that tagged examples really

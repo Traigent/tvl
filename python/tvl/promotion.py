@@ -10,10 +10,22 @@ This module implements ε-Pareto dominance testing with:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+import numbers
+from dataclasses import replace, dataclass, field
+from fractions import Fraction
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from .errors import ParseError
+from .errors import ParseError, SchemaError
+from .gate_numerics import (
+    band_edges,
+    exact,
+    paired_moments,
+    sample_moments,
+    sqrt_float,
+    t_statistic,
+    to_float,
+    variance_is_degenerate,
+)
 from .promotion_join import join_promotion_decisions
 
 # Statistical functions - we use math for basic operations,
@@ -43,12 +55,12 @@ class ObjectiveSpec:
 class ObjectiveResult:
     """Result of statistical testing for a single objective."""
     name: str
-    test_type: str  # "welch", "paired", "precomputed"
+    test_type: str  # "welch" or "paired"
     n_incumbent: int
     n_candidate: int
-    mean_incumbent: float
-    mean_candidate: float
-    delta: float  # candidate - incumbent
+    mean_incumbent: float | None  # None only when the arm states no mean (code set)
+    mean_candidate: float | None
+    delta: float | None  # candidate - incumbent
     std_pooled: Optional[float]
     t_statistic: Optional[float]
     df: Optional[float]
@@ -60,6 +72,12 @@ class ObjectiveResult:
     adjusted_p_inferior: Optional[float] = None
     epsilon: float = 0.0
     verdict: str = "inconclusive"  # "superior", "noninferior", "inferior", "inconclusive"
+
+
+@dataclass
+class _MissingEvidenceResult(ObjectiveResult):
+    """Inconclusive standard-objective result whose arm has no entry (tvl#262)."""
+    code: str = "missing_statistical_evidence"
 
 
 @dataclass
@@ -154,7 +172,7 @@ def _result_to_dict(r: Union[ObjectiveResult, BandedResult]) -> Dict[str, Any]:
             "p_value_upper": r.p_value_upper,
             "verdict": r.verdict,
         }
-    return {
+    out = {
         "test_type": r.test_type,
         "n_incumbent": r.n_incumbent,
         "n_candidate": r.n_candidate,
@@ -173,6 +191,9 @@ def _result_to_dict(r: Union[ObjectiveResult, BandedResult]) -> Dict[str, Any]:
         "epsilon": r.epsilon,
         "verdict": r.verdict,
     }
+    if isinstance(r, _MissingEvidenceResult):
+        out["code"] = r.code
+    return out
 
 
 def _chance_to_dict(c: ChanceResult) -> Dict[str, Any]:
@@ -210,6 +231,30 @@ def epsilon_pareto_gate(
         policy: promotion_policy from TVL module
         objectives: List of objective specifications from module
 
+    This is the statistical part of Definition 9.11 (Acceptable and StatDominates). It does not
+    check ``Valid`` (the candidate's configuration), the evidence identity or the configuration
+    digest: ``tvl-ci-gate`` does that before it calls this function.
+
+    A direct caller must run, before the call and in this order (a non-empty result means no call):
+
+    1. ``load_configuration`` and ``load_measurement`` (or the schema checks) for the configuration and both bundles;
+    2. ``tvl.configuration.candidate_validity_issues(module, config, candidate)``: domains, constraints,
+       derived preconditions, ``module_id`` and the configuration digest;
+    3. ``tvl.measurement.evidence_identity_issues`` for each bundle: the ``evaluation`` block and ``module_id``;
+    4. ``tvl.measurement.prepare_measurement_bundle`` for each bundle and ``pair_readiness_issues``:
+       readiness, including the binding of a promotion monitor's ``n`` to the Holdout count of the
+       Realization (``realization_count_mismatch``). Without it, ``R4_gate.n = 13`` against a realized
+       Holdout count of 12 is promoted.
+
+    The function itself refuses malformed evidence (``SchemaError``) and a band alpha that is not above 0
+    and below 0.5, or a ``min_effect`` that is not a finite number (``ParseError``).
+
+    Raises:
+        SchemaError: an objective entry is not in the canonical form (a closed object holding
+            either ``samples`` or ``mean``/``std``/``n``), the two arms of one objective use
+            different forms, or ``paired: true`` lacks equal-length samples. No statistic is
+            computed and no decision is returned.
+
     Returns:
         Tuple of (decision, evidence) where decision is one of:
         - "Promote": Candidate passes all non-inferiority tests and at least one superiority
@@ -226,11 +271,17 @@ def epsilon_pareto_gate(
 
     # Parse objectives
     obj_specs = _parse_objectives(objectives or [], min_effects)
+    _check_band_alphas(obj_specs, alpha)
 
     # Get measurement values
     inc_objectives = incumbent.get("objective_values", {})
     cand_objectives = candidate.get("objective_values", {})
+    # RFC 0015 2.4: evidence that is not in the canonical form is refused before any statistic.
     cand_chance = candidate.get("chance_outcomes", {})
+    check_evidence(
+        obj_specs, chance_constraints, monitors, requirements,
+        incumbent=incumbent, candidate=candidate,
+    )
 
     evidence = PromotionEvidence()
     evidence.adjustment_method = adjust
@@ -262,8 +313,15 @@ def _test_all_objectives(
     inferior_pvalues: List[Tuple[str, float]] = []
     for spec in obj_specs:
         if spec.band is not None:
-            # Banded objective - use TOST
-            result = _test_banded_objective(spec, cand_objectives.get(spec.name, {}), alpha)
+            # Banded objective - use TOST. An objective missing on either arm is missing evidence.
+            if cand_objectives.get(spec.name) is None:
+                result = BandedResult(name=spec.name, verdict="inconclusive")
+            else:
+                result = _test_banded_objective(spec, cand_objectives.get(spec.name), alpha)
+                if inc_objectives.get(spec.name) is None and result.verdict == "in_band":
+                    # Without the incumbent's evidence a band is never shown: an out-of-band
+                    # estimate still rejects, but nothing promotes on the candidate alone.
+                    result = replace(result, verdict="inconclusive")
             evidence.per_objective[spec.name] = result
             # A band contributes to Promote only when it is proven in-band.
             # A genuine out-of-band point estimate is a hard Reject; an
@@ -275,11 +333,7 @@ def _test_all_objectives(
                 evidence.any_band_out_of_band = True
         else:
             # Standard objective - use t-tests
-            result = _test_objective(
-                spec,
-                inc_objectives.get(spec.name, {}),
-                cand_objectives.get(spec.name, {}),
-            )
+            result = _test_objective(spec, inc_objectives.get(spec.name), cand_objectives.get(spec.name))
             evidence.per_objective[spec.name] = result
             super_pvalues.append((spec.name, result.p_value_super))
             inferior_pvalues.append((spec.name, result.p_value_inferior))
@@ -393,7 +447,7 @@ def _test_promotion_monitors(
             m_name = mon.get("name", "")
             req = reqs_by_name.get(mon.get("requirement", ""))
             outcome = cand_mon_outcomes.get(m_name)
-            if req is not None and isinstance(outcome, dict) and 0 <= int(outcome.get("k", 0)) <= int(outcome.get("n", 0)):
+            if req is not None and isinstance(outcome, dict):
                 evidence.promotion_monitors[m_name] = evaluate_promotion_monitor(req, mon, outcome)
             else:
                 evidence.promotion_monitors[m_name] = {
@@ -433,6 +487,20 @@ def evaluate_chance_constraint(
 _VALID_DIRECTIONS = {"maximize", "minimize"}
 
 
+def _check_band_alphas(specs: List[ObjectiveSpec], policy_alpha: Any) -> None:
+    """A band's alpha (its own, else the policy's) is greater than 0 and below 0.5.
+
+    TOST passes when both one-sided p-values are below alpha. At alpha 0.5 or more a band can pass
+    on a mean that sits exactly on an edge (p = 0.5 there), which the specification calls
+    inconclusive, so the rule has no meaning there: the gate refuses before any statistic."""
+    for spec in specs:
+        if spec.band is None:
+            continue
+        band_alpha = spec.band.get("alpha", policy_alpha)
+        if not _is_finite_real(band_alpha) or not 0 < band_alpha < 0.5:
+            raise ParseError(f"Banded objective '{spec.name}' alpha must be greater than 0 and below 0.5")
+
+
 def _parse_objectives(
     objectives: List[Dict[str, Any]],
     min_effects: Dict[str, float],
@@ -464,6 +532,8 @@ def _parse_objectives(
                 f"expected one of {sorted(_VALID_DIRECTIONS)}"
             )
         epsilon = min_effects.get(name, 0.0)
+        if not _is_finite_real(epsilon):
+            raise ParseError(f"min_effect of objective '{name}' must be a finite number")
         metric_ref = obj.get("metric_ref")
         specs.append(
             ObjectiveSpec(
@@ -479,75 +549,366 @@ def _parse_objectives(
 
 def _test_objective(
     spec: ObjectiveSpec,
-    inc_data: Dict[str, Any],
-    cand_data: Dict[str, Any],
+    inc_data: Optional[Dict[str, Any]],
+    cand_data: Optional[Dict[str, Any]],
 ) -> ObjectiveResult:
-    """Perform t-tests for a standard objective."""
-    # Check for pre-computed p-value
-    if "p_value" in cand_data and "delta" in cand_data:
-        return _from_precomputed(spec, cand_data)
+    """Perform t-tests for a standard objective.
 
-    # Get samples or aggregated stats
-    inc_samples = inc_data.get("samples")
-    cand_samples = cand_data.get("samples")
-    paired = cand_data.get("paired", False)
+    Each arm is read by ``arm_stats`` in exactly one form (RFC 0015 2.4). A missing entry
+    is missing evidence; an entry in the wrong shape, two arms in different forms and
+    ``paired`` without equal-length samples are rejected before any statistic by
+    ``check_objective_evidence`` (the library gate calls it for every objective first).
+    """
+    inc_arm = arm_stats(inc_data, spec.name)
+    cand_arm = arm_stats(cand_data, spec.name)
+    if inc_arm is None or cand_arm is None:
+        return _missing_evidence_result(spec, inc_arm, cand_arm)
+    if inc_arm.form != cand_arm.form:
+        raise _evidence_error([_issue(spec.name, "mixed_evidence_form", _MIXED_FORM_MESSAGE)])
+    if inc_arm.form == "samples":
+        paired = (cand_data or {}).get("paired", False)
+        return _test_from_samples(spec, inc_arm.samples, cand_arm.samples, paired)
+    return _test_from_stats(spec, inc_arm, cand_arm)
 
-    if inc_samples is not None and cand_samples is not None:
-        return _test_from_samples(spec, inc_samples, cand_samples, paired)
 
-    # Fall back to aggregated stats
-    return _test_from_stats(spec, inc_data, cand_data)
+# ---------------------------------------------------------------------------
+# Evidence form (RFC 0015 2.4): one closed form per objective entry, one reader.
+# ---------------------------------------------------------------------------
+
+_SAMPLES_KEYS = frozenset({"samples", "paired"})
+_SUMMARY_KEYS = frozenset({"mean", "std", "n"})
+_ENTRY_KEYS = _SAMPLES_KEYS | _SUMMARY_KEYS
+
+_MIXED_FORM_MESSAGE = (
+    "The incumbent and the candidate give this objective in different forms; "
+    "both arms must use samples or both must use mean/std/n."
+)
+_PAIRED_MESSAGE = (
+    "paired: true needs raw samples of equal length on both arms."
+)
 
 
-def _from_precomputed(spec: ObjectiveSpec, cand_data: Dict[str, Any]) -> ObjectiveResult:
-    """Create result from pre-computed values."""
-    delta = cand_data.get("delta", 0.0)
-    p_value = cand_data.get("p_value", 1.0)
-    observed = cand_data.get("observed", 0.0)
+@dataclass(frozen=True)
+class ArmStats:
+    """The evidence of one arm of one objective, in the form its entry is written in."""
 
-    return ObjectiveResult(
-        name=spec.name,
-        test_type="precomputed",
-        n_incumbent=0,
-        n_candidate=0,
-        mean_incumbent=observed - delta,
-        mean_candidate=observed,
-        delta=delta,
-        std_pooled=None,
-        t_statistic=None,
-        df=None,
-        p_value_noninf=p_value,  # Assume this is the non-inferiority p-value
-        p_value_super=1.0,  # Cannot determine from aggregated
-        epsilon=spec.epsilon,
+    form: str  # "samples" or "summary"
+    n: int
+    mean: float  # as stated (summary) or the mean rounded to a float (samples)
+    std: Optional[float]  # None for a single sample: it has no standard deviation
+    samples: Optional[Tuple[float, ...]] = None
+    exact_mean: Fraction = Fraction(0)  # the mean of the decimals the entry is written as
+    variance: Optional[Fraction] = None  # exact variance (ddof=1) of those decimals; None for a single sample
+
+
+def _issue(name: Any, code: str, message: str) -> Dict[str, Any]:
+    return {"objective": name, "path": name, "code": code, "message": message}
+
+
+def _evidence_error(issues: List[Dict[str, Any]]) -> SchemaError:
+    err = SchemaError("Objective evidence is not in the canonical form: " + "; ".join(i["message"] for i in issues))
+    err.issues = issues  # type: ignore[attr-defined]
+    return err
+
+
+def _is_finite_real(x: Any) -> bool:
+    """A finite real number that is not a boolean (a NumPy boolean included)."""
+    if isinstance(x, bool) or type(x).__name__ == "bool_" or not isinstance(x, numbers.Real):
+        return False
+    try:
+        return math.isfinite(float(x))
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def _samples_list(samples: Any) -> Optional[List[Any]]:
+    """``samples`` as a list when it is a list, a tuple or a NumPy array; otherwise None."""
+    if hasattr(samples, "tolist") and hasattr(samples, "shape"):
+        samples = samples.tolist()
+    return list(samples) if isinstance(samples, (list, tuple)) else None
+
+
+def entry_shape_problems(entry: Any) -> List[Tuple[Optional[str], str]]:
+    """Why ``entry`` is not a canonical objective entry, as ``(field, message)``; empty when it is one.
+
+    A canonical entry is a closed object of exactly one form: ``{samples, paired?}``
+    (finite numbers, at least one) or ``{mean, std, n}`` (finite mean, finite std >= 0,
+    integer n >= 2). ``field`` names the key the message is about, or is None when it is about
+    the entry as a whole. Messages never repeat a value of the entry."""
+    if not isinstance(entry, dict):
+        return [(None, "The entry must be an object.")]
+    problems: List[Tuple[Optional[str], str]] = []
+    if any(key not in _ENTRY_KEYS for key in entry):
+        problems.append((None, "The entry has a key that is not part of an objective entry."))
+    has_samples = "samples" in entry
+    stated = sorted(_SUMMARY_KEYS & entry.keys())
+    if has_samples and stated:
+        problems.append((None, "The entry mixes the samples form with mean/std/n; give exactly one form."))
+        return problems
+    if has_samples:
+        problems.extend(_samples_form_problems(entry))
+    elif stated:
+        problems.extend(_summary_form_problems(entry))
+    elif "paired" in entry:
+        problems.append(("paired", "'paired' is only allowed with 'samples'."))
+    else:
+        problems.append((None, "The entry needs 'samples' or all of 'mean', 'std' and 'n'."))
+    return problems
+
+
+def _samples_form_problems(entry: Dict[str, Any]) -> List[Tuple[Optional[str], str]]:
+    problems: List[Tuple[Optional[str], str]] = []
+    samples = _samples_list(entry["samples"])
+    if samples is None:
+        problems.append(("samples", "'samples' must be an array of numbers."))
+    elif not samples:
+        problems.append(("samples", "'samples' must have at least one value."))
+    elif not all(_is_finite_real(x) for x in samples):
+        problems.append(("samples", "'samples' must contain only finite numbers."))
+    if "paired" in entry and not isinstance(entry["paired"], bool):
+        problems.append(("paired", "'paired' must be true or false."))
+    return problems
+
+
+def _summary_form_problems(entry: Dict[str, Any]) -> List[Tuple[Optional[str], str]]:
+    problems: List[Tuple[Optional[str], str]] = []
+    for key in sorted(_SUMMARY_KEYS - entry.keys()):
+        problems.append((key, f"The summary form needs '{key}'."))
+    if "paired" in entry:
+        problems.append(("paired", "'paired' is only allowed with 'samples'."))
+    if "mean" in entry and not _is_finite_real(entry["mean"]):
+        problems.append(("mean", "'mean' must be a finite number."))
+    if "std" in entry:
+        std = entry["std"]
+        if not _is_finite_real(std) or std < 0:
+            problems.append(("std", "'std' must be a finite number >= 0."))
+    if "n" in entry:
+        n = entry["n"]
+        if isinstance(n, bool) or not isinstance(n, numbers.Integral) or n < 2:
+            problems.append(("n", "'n' must be an integer >= 2."))
+    return problems
+
+
+def arm_stats(entry: Any, name: Any = None) -> Optional[ArmStats]:
+    """The evidence of one arm, or None when the arm has no entry (None).
+
+    The one reader of an objective entry, for the readiness check and for the decision.
+    A samples entry gives ``n`` = the sample count, ``mean`` = the sample mean and ``std`` =
+    the sample standard deviation with ddof=1 (None for one sample). A summary entry gives
+    its stated values. A statistic that is not part of the entry's form is never read, and
+    nothing defaults to 0. An entry that is not canonical raises ``SchemaError``."""
+    if entry is None:
+        return None
+    problems = entry_shape_problems(entry)
+    if problems:
+        raise _evidence_error([_issue(name, "invalid_objective_entry", message) for _field, message in problems])
+    if "samples" in entry:
+        samples = tuple(_samples_list(entry["samples"]))  # type: ignore[arg-type]
+        exact_mean, variance = sample_moments(samples)
+        std = sqrt_float(variance) if len(samples) > 1 else None
+        return ArmStats(
+            "samples", len(samples), to_float(exact_mean), std, samples, exact_mean,
+            variance if len(samples) > 1 else None,
+        )
+    std_exact = exact(entry["std"])
+    return ArmStats(
+        "summary", int(entry["n"]), entry["mean"], entry["std"], None, exact(entry["mean"]), std_exact * std_exact
     )
 
 
-# Bound numerical zero by the input representation, rather than by an arbitrary
-# relative tolerance.  A paired difference can inherit cancellation/input
-# rounding on the order of one ULP of either arm.  We allow 32 ULPs: this small
-# conservative factor covers both input rounding and the subsequent mean and
-# sample-variance arithmetic, while avoiding a scale-proportional floor that
-# can erase genuine variation after a common translation.
-_VARIANCE_ERROR_BOUND_ULPS = 32
+def pair_evidence_issues(name: Any, inc_entry: Any, cand_entry: Any) -> List[Dict[str, Any]]:
+    """Readiness issues that need both arms of one objective: ``mixed_evidence_form`` and
+    ``paired_evidence_invalid``. Both entries must be present and canonical."""
+    inc_form = "samples" if "samples" in inc_entry else "summary"
+    cand_form = "samples" if "samples" in cand_entry else "summary"
+    if inc_form != cand_form:
+        return [_issue(name, "mixed_evidence_form", _MIXED_FORM_MESSAGE)]
+    if cand_entry.get("paired") is True:
+        if len(_samples_list(inc_entry["samples"]) or []) != len(_samples_list(cand_entry["samples"]) or []):
+            return [_issue(name, "paired_evidence_invalid", _PAIRED_MESSAGE)]
+    return []
 
 
-def _variance_is_degenerate(variance: float, input_scale: float) -> bool:
-    """True when an observed variance is effectively zero (SE unestimable).
+_ABSENT = object()
 
-    Both exact-zero variance and floating-point "roundoff zero" must be caught.
-    Identical-but-rounded values (e.g. the sample variance of paired differences
-    like 0.9 - 0.5 repeated) produce a variance on the order of 1e-33 rather than
-    exactly 0.0; a plain ``variance > 0`` guard would miss it and still fabricate
-    a near-infinite test statistic.  For paired samples, ``input_scale`` is the
-    largest arm value, so the bound is on the rounding/cancellation error in the
-    paired differences, not on their mean.  ``math.ulp`` keeps this threshold at
-    float64 representation resolution instead of imposing a coarse relative
-    variance floor.
-    """
-    if variance <= 0:
-        return True
-    error_bound = _VARIANCE_ERROR_BOUND_ULPS * math.ulp(abs(input_scale))
-    return variance <= error_bound ** 2
+
+def check_objective_evidence(
+    objectives: List[ObjectiveSpec],
+    inc_objectives: Dict[str, Any],
+    cand_objectives: Dict[str, Any],
+) -> None:
+    """Reject non-canonical evidence before any statistic is computed (library path).
+
+    Raises ``SchemaError`` with ``issues`` for an entry in the wrong shape, two arms of one
+    objective in different forms, or ``paired: true`` without equal-length samples. A
+    missing entry is not an error here: it is missing evidence, a ``NoDecision``."""
+    issues: List[Dict[str, Any]] = []
+    for spec in objectives:
+        # An absent key is missing evidence; a key that is present with a null is a malformed entry.
+        inc_entry = inc_objectives.get(spec.name, _ABSENT)
+        cand_entry = cand_objectives.get(spec.name, _ABSENT)
+        shape_ok = True
+        for entry in (inc_entry, cand_entry):
+            if entry is _ABSENT:
+                shape_ok = False
+                continue
+            problems = entry_shape_problems(entry)
+            if problems:
+                shape_ok = False
+                issues.extend(_issue(spec.name, "invalid_objective_entry", message) for _field, message in problems)
+        if shape_ok:
+            # RFC 0015 2.4 has no exception for a banded objective: both arms are in one form.
+            issues.extend(pair_evidence_issues(spec.name, inc_entry, cand_entry))
+    if issues:
+        raise _evidence_error(issues)
+
+
+_COUNT_MESSAGE = (
+    "A count must be a non-negative integer, and violations may not exceed trials."
+)
+_MONITOR_COUNT_MESSAGE = (
+    "A monitor outcome gives n, k, u and pl (non-negative integers, k at most n), "
+    "and a boolean complete for a zero-tolerance requirement; an aggregate outcome gives n, sum and complete."
+)
+
+
+def _is_count(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+_MONITOR_KEYS = frozenset({"n", "k", "u", "pl", "complete"})
+_AGGREGATE_KEYS = frozenset({"n", "sum", "complete"})
+_CHANCE_KEYS = frozenset({"violations", "trials"})
+
+
+def monitor_outcome_problem(kind: Any, outcome: Any) -> Optional[str]:
+    """Why a monitor outcome is not evidence (None when it is). Nothing is defaulted: ``u``,
+    ``pl`` and, for zero tolerance, ``complete`` must be stated. The shape is closed for each kind
+    of requirement: an aggregate outcome is exactly ``n``, ``sum``, ``complete``; any other is ``n``,
+    ``k``, ``u``, ``pl`` and (a boolean, required for zero tolerance) ``complete``; a key outside
+    the shape is malformed. One function for the library and the command line."""
+    if not isinstance(outcome, dict):
+        return _MONITOR_COUNT_MESSAGE
+    if kind == "aggregate_bound":
+        ok = (
+            _is_count(outcome.get("n")) and isinstance(outcome.get("sum"), str)
+            and type(outcome.get("complete")) is bool and set(outcome) <= _AGGREGATE_KEYS
+        )
+        return None if ok else _MONITOR_COUNT_MESSAGE
+    if not set(outcome) <= _MONITOR_KEYS:
+        return _MONITOR_COUNT_MESSAGE
+    if not all(_is_count(outcome.get(key)) for key in ("n", "k", "u", "pl")) or outcome["k"] > outcome["n"]:
+        return _MONITOR_COUNT_MESSAGE
+    if "complete" in outcome and type(outcome["complete"]) is not bool:
+        return _MONITOR_COUNT_MESSAGE
+    if kind == "zero_tolerance" and "complete" not in outcome:
+        return _MONITOR_COUNT_MESSAGE
+    return None
+
+
+def chance_outcome_problem(outcome: Any, role: str = "candidate") -> Optional[str]:
+    """Why a chance outcome that is present is not evidence. The shape is closed: ``violations``
+    and ``trials``, no other key. ``violations`` is a count and may not exceed ``trials``. For the
+    candidate, ``trials`` absent or 0 is the undefined check ``zero_trials`` (an Error decision),
+    not handled here; ``trials`` that is stated is a count (``null`` is malformed). The incumbent's
+    ``trials`` is stated and at least 1: its counts are validated, never evaluated."""
+    if not isinstance(outcome, dict) or "violations" not in outcome or not set(outcome) <= _CHANCE_KEYS:
+        return _COUNT_MESSAGE
+    violations = outcome["violations"]
+    if not _is_count(violations):
+        return _COUNT_MESSAGE
+    if "trials" not in outcome:
+        return _COUNT_MESSAGE if role != "candidate" else None
+    trials = outcome["trials"]
+    if not _is_count(trials) or violations > trials or (role != "candidate" and trials < 1):
+        return _COUNT_MESSAGE
+    return None
+
+
+def check_evidence(
+    objectives: List[ObjectiveSpec],
+    chance_constraints: List[Dict[str, Any]],
+    monitors: Optional[List[Dict[str, Any]]],
+    requirements: Optional[List[Dict[str, Any]]],
+    *,
+    incumbent: Dict[str, Any],
+    candidate: Dict[str, Any],
+) -> None:
+    """Refuse malformed evidence before any statistic (library path, RFC 0015 2.4).
+
+    Raises ``SchemaError`` with ``issues`` for: an objective entry in the wrong shape, two arms in
+    different forms, ``paired`` without equal-length samples; an evidence name (objective, chance
+    constraint, promotion monitor) the module does not declare (``unknown_evidence_name``); a chance
+    or monitor count that is not a non-negative integer or that contradicts another
+    (``violations`` above ``trials``, ``k`` above ``n``). A missing entry is not refused here:
+    it is missing evidence, never a Promote.
+
+    Every supplied declared outcome (chance constraint, promotion monitor) is validated in both
+    bundles; only the duty to supply monitor evidence is the candidate's. An outcome that is present
+    but empty is malformed, like any other count that is not stated. An evidence section that is not
+    a mapping is refused (``malformed_evidence_section``)."""
+    section_issues = [
+        {"objective": section, "path": section, "code": "malformed_evidence_section",
+         "message": "An evidence section is a mapping from names to entries."}
+        for bundle in (incumbent, candidate)
+        for section in ("objective_values", "chance_outcomes", "monitor_outcomes")
+        if section in bundle and not isinstance(bundle[section], dict)
+    ]
+    if section_issues:
+        raise _evidence_error(section_issues)
+    try:
+        check_objective_evidence(objectives, incumbent.get("objective_values", {}), candidate.get("objective_values", {}))
+        issues: List[Dict[str, Any]] = []
+    except SchemaError as err:
+        issues = list(err.issues)  # type: ignore[attr-defined]
+    promo = [m for m in (monitors or []) if isinstance(m, dict) and m.get("phase") == "promotion"]
+    kinds = {r.get("name"): r.get("kind") for r in (requirements or []) if isinstance(r, dict)}
+    declared = {
+        "objective_values": {spec.name for spec in objectives},
+        "chance_outcomes": {c.get("name") for c in chance_constraints if isinstance(c, dict)},
+        "monitor_outcomes": {m.get("name") for m in promo},
+    }
+    for bundle in (incumbent, candidate):
+        for section, names in declared.items():
+            entries = bundle.get(section) or {}
+            for name in entries:
+                if name not in names:
+                    issues.append({
+                        "objective": name, "path": f"{section}.{name}", "code": "unknown_evidence_name",
+                        "message": "The module does not declare this name.",
+                    })
+    for role, bundle in (("incumbent", incumbent), ("candidate", candidate)):
+        for name, outcome in (bundle.get("chance_outcomes") or {}).items():
+            if name in declared["chance_outcomes"] and chance_outcome_problem(outcome, role):
+                issues.append({
+                    "objective": name, "path": f"chance_outcomes.{name}", "code": "contradictory_counts",
+                    "message": chance_outcome_problem(outcome, role),
+                })
+        outcomes = bundle.get("monitor_outcomes") or {}
+        for mon in promo:
+            name = mon.get("name")
+            if name in outcomes:
+                problem = monitor_outcome_problem(kinds.get(mon.get("requirement")), outcomes[name])
+                if problem:
+                    issues.append({
+                        "objective": name, "path": f"monitor_outcomes.{name}", "code": "missing_monitor_counts",
+                        "message": problem,
+                    })
+    if issues:
+        raise _evidence_error(issues)
+
+
+# Bound numerical zero by the input representation, rather than by an arbitrary relative
+# tolerance. A variance of identical-but-rounded values (the paired differences 0.9 - 0.5
+# repeated) is zero in the decimals the numbers are written as, and a variance that is not
+# zero is judged against the square of 32 units in the last place of the largest input
+# (``gate_numerics.variance_is_degenerate``): that covers input rounding without a
+# scale-proportional floor that would erase genuine variation after a common translation.
+
+
+def _finite_or_none(q: Fraction) -> Optional[float]:
+    value = to_float(q)
+    return value if math.isfinite(value) else None
 
 
 def _unestimable_result(
@@ -557,6 +918,7 @@ def _unestimable_result(
     n_cand: int,
     mean_inc: float,
     mean_cand: float,
+    exact_delta: Fraction,
 ) -> ObjectiveResult:
     """Objective result when the standard error is unestimable (total variance == 0).
 
@@ -574,8 +936,39 @@ def _unestimable_result(
         n_candidate=n_cand,
         mean_incumbent=mean_inc,
         mean_candidate=mean_cand,
-        delta=mean_cand - mean_inc,
+        delta=_finite_or_none(exact_delta),
         std_pooled=0.0,
+        t_statistic=None,
+        df=None,
+        p_value_noninf=1.0,
+        p_value_super=1.0,
+        epsilon=spec.epsilon,
+        verdict="inconclusive",
+    )
+
+
+def _missing_evidence_result(
+    spec: ObjectiveSpec, inc_arm: Optional[ArmStats], cand_arm: Optional[ArmStats]
+) -> _MissingEvidenceResult:
+    """Inconclusive result for an objective with no entry on one arm or on both.
+
+    A missing statistic is never read as 0.0, which could decide the comparison (tvl#262);
+    the result carries the code the measurement readiness check uses for the same input.
+    """
+    mean_inc = None if inc_arm is None else inc_arm.mean
+    mean_cand = None if cand_arm is None else cand_arm.mean
+    delta = None
+    if inc_arm is not None and cand_arm is not None:
+        delta = _finite_or_none(cand_arm.exact_mean - inc_arm.exact_mean)
+    return _MissingEvidenceResult(
+        name=spec.name,
+        test_type="welch",
+        n_incumbent=0 if inc_arm is None else inc_arm.n,
+        n_candidate=0 if cand_arm is None else cand_arm.n,
+        mean_incumbent=mean_inc,
+        mean_candidate=mean_cand,
+        delta=delta,
+        std_pooled=None,
         t_statistic=None,
         df=None,
         p_value_noninf=1.0,
@@ -591,17 +984,19 @@ def _test_from_samples(
     cand_samples: List[float],
     paired: bool,
 ) -> ObjectiveResult:
-    """Perform t-tests from raw sample data."""
+    """Perform t-tests from raw sample data (each arm has at least one value)."""
     n_inc = len(inc_samples)
     n_cand = len(cand_samples)
+    if paired and n_inc != n_cand:
+        raise _evidence_error([_issue(spec.name, "paired_evidence_invalid", _PAIRED_MESSAGE)])
 
-    mean_inc = sum(inc_samples) / n_inc if n_inc > 0 else 0.0
-    mean_cand = sum(cand_samples) / n_cand if n_cand > 0 else 0.0
-    delta = mean_cand - mean_inc
+    exact_inc, var_inc = sample_moments(inc_samples)
+    exact_cand, var_cand = sample_moments(cand_samples)
+    mean_inc = to_float(exact_inc)
+    mean_cand = to_float(exact_cand)
 
     # Direction: +1 for maximize (higher is better), -1 for minimize (lower is better)
     sigma = 1 if spec.direction == "maximize" else -1
-    epsilon = spec.epsilon
 
     # A single sample provides no variance estimate, so no t-test is defined.
     # Mirror the aggregated-stats sibling (`_test_from_stats`) and degrade to an
@@ -615,40 +1010,49 @@ def _test_from_samples(
             n_candidate=n_cand,
             mean_incumbent=mean_inc,
             mean_candidate=mean_cand,
-            delta=delta,
+            delta=_finite_or_none(exact_cand - exact_inc),
             std_pooled=None,
             t_statistic=None,
             df=None,
             p_value_noninf=1.0,
             p_value_super=1.0,
-            epsilon=epsilon,
+            epsilon=spec.epsilon,
             verdict="inconclusive",
         )
 
-    if paired and n_inc == n_cand and n_inc > 1:
+    if paired:
         return _paired_samples_test(spec, inc_samples, cand_samples, mean_inc, mean_cand, sigma)
 
-    return _welch_samples_test(spec, inc_samples, cand_samples, mean_inc, mean_cand, sigma)
+    return _welch_test(
+        spec, n_inc, n_cand, (mean_inc, exact_inc, var_inc), (mean_cand, exact_cand, var_cand), sigma
+    )
 
 
 def _clip_p_value(p: float) -> float:
+    """Clip to [1e-300, 1]. A NaN is not evidence: it becomes 1.0, so it can never pass a test."""
+    if math.isnan(p):
+        return 1.0
     return max(1e-300, min(1.0, p))
 
 
 def _one_sided_t_tests(
-    signed_effect: float, epsilon: float, se: float, df: float
+    signed_effect: Fraction, epsilon: Any, se_squared: Fraction, df: float
 ) -> Tuple[float, float, float, float]:
     """Return ``(t_noninf, p_noninf, p_inferior, p_super)`` for a signed effect.
 
     Non-inferiority: H0: sigma * delta < -epsilon, t = (sigma * delta + epsilon) / se.
     Superiority: H0: sigma * delta <= epsilon, t = (sigma * delta - epsilon) / se.
-    """
-    t_noninf = (signed_effect + epsilon) / se
-    p_noninf = 1.0 - scipy_stats.t.cdf(t_noninf, df)
+
+    The effect, the margin and both numerators are exact numbers (the decimals the inputs are
+    written as), so a result exactly on a margin has the numerator 0; ``se_squared`` is exact and
+    positive. Only the statistic is converted to a float."""
+    margin = exact(epsilon)
+    t_noninf = t_statistic(signed_effect + margin, se_squared)
+    p_noninf = scipy_stats.t.sf(t_noninf, df)
     p_inferior = scipy_stats.t.cdf(t_noninf, df)
 
-    t_super = (signed_effect - epsilon) / se
-    p_super = 1.0 - scipy_stats.t.cdf(t_super, df)
+    t_super = t_statistic(signed_effect - margin, se_squared)
+    p_super = scipy_stats.t.sf(t_super, df)
     return t_noninf, p_noninf, p_inferior, p_super
 
 
@@ -663,22 +1067,17 @@ def _paired_samples_test(
     """Paired t-test over equal-length samples (n > 1)."""
     n_inc = len(inc_samples)
     n_cand = len(cand_samples)
-    diffs = [c - i for c, i in zip(cand_samples, inc_samples)]
-    mean_diff = sum(diffs) / len(diffs)
-    var_diff = sum((d - mean_diff) ** 2 for d in diffs) / (len(diffs) - 1)
+    mean_diff, var_diff = paired_moments(cand_samples, inc_samples)
     input_scale = max(abs(x) for x in [*inc_samples, *cand_samples])
-    if _variance_is_degenerate(var_diff, input_scale):
+    if variance_is_degenerate(var_diff, input_scale):
         # Zero variance in the paired differences -> SE unestimable.
         # Do not floor to 1e-10 (which would fabricate significance).
-        return _unestimable_result(
-            spec, "paired", n_inc, n_cand, mean_inc, mean_cand
-        )
-    std_diff = math.sqrt(var_diff)
-    se = std_diff / math.sqrt(len(diffs))
-    df = len(diffs) - 1
+        return _unestimable_result(spec, "paired", n_inc, n_cand, mean_inc, mean_cand, mean_diff)
+    n = len(cand_samples)
+    df = n - 1
 
     t_noninf, p_noninf, p_inferior, p_super = _one_sided_t_tests(
-        sigma * mean_diff, spec.epsilon, se, df
+        sigma * mean_diff, spec.epsilon, var_diff / n, df
     )
 
     return ObjectiveResult(
@@ -688,8 +1087,8 @@ def _paired_samples_test(
         n_candidate=n_cand,
         mean_incumbent=mean_inc,
         mean_candidate=mean_cand,
-        delta=mean_cand - mean_inc,
-        std_pooled=std_diff,
+        delta=_finite_or_none(mean_diff),
+        std_pooled=sqrt_float(var_diff),
         t_statistic=t_noninf,
         df=df,
         p_value_noninf=_clip_p_value(p_noninf),
@@ -699,42 +1098,42 @@ def _paired_samples_test(
     )
 
 
-def _welch_df(var_inc: float, var_cand: float, n_inc: int, n_cand: int) -> float:
-    """Welch-Satterthwaite degrees of freedom."""
+def _welch_df(var_inc: Fraction, var_cand: Fraction, n_inc: int, n_cand: int) -> float:
+    """Welch-Satterthwaite degrees of freedom, from exact variances."""
     if var_inc > 0 or var_cand > 0:
         num = (var_inc / n_inc + var_cand / n_cand) ** 2
         denom = (var_inc / n_inc) ** 2 / (n_inc - 1) + (var_cand / n_cand) ** 2 / (n_cand - 1)
-        return num / denom if denom > 0 else 1
-    return min(n_inc, n_cand) - 1
+        return to_float(num / denom)
+    return float(min(n_inc, n_cand) - 1)
 
 
-def _welch_samples_test(
+def _welch_test(
     spec: ObjectiveSpec,
-    inc_samples: List[float],
-    cand_samples: List[float],
-    mean_inc: float,
-    mean_cand: float,
+    n_inc: int,
+    n_cand: int,
+    inc: Tuple[float, Fraction, Fraction],
+    cand: Tuple[float, Fraction, Fraction],
     sigma: int,
 ) -> ObjectiveResult:
-    """Welch's t-test (the default) over samples with n > 1 in each arm."""
-    n_inc = len(inc_samples)
-    n_cand = len(cand_samples)
-    delta = mean_cand - mean_inc
-    var_inc = sum((x - mean_inc) ** 2 for x in inc_samples) / (n_inc - 1) if n_inc > 1 else 0
-    var_cand = sum((x - mean_cand) ** 2 for x in cand_samples) / (n_cand - 1) if n_cand > 1 else 0
+    """Welch's t-test from the two arms' ``(reported mean, exact mean, exact variance)``; ``n`` is at least 2 on both.
 
-    if _variance_is_degenerate(var_inc + var_cand, max(abs(mean_inc), abs(mean_cand))):
-        # Total variance zero -> SE unestimable. Do not floor to 1e-10, which
-        # would manufacture a near-infinite t-statistic and a false Promote.
-        return _unestimable_result(spec, "welch", n_inc, n_cand, mean_inc, mean_cand)
+    The one Welch computation, for raw samples and for summary entries."""
+    mean_inc, exact_inc, var_inc = inc
+    mean_cand, exact_cand, var_cand = cand
+    exact_delta = exact_cand - exact_inc
+    total = var_inc + var_cand
 
-    se = math.sqrt(var_inc / n_inc + var_cand / n_cand)
+    if variance_is_degenerate(total, max(abs(to_float(exact_inc)), abs(to_float(exact_cand)))):
+        # Total variance zero -> SE unestimable.
+        # Do not floor to 1e-10, which would manufacture a near-infinite t-statistic and a
+        # false Promote.
+        return _unestimable_result(spec, "welch", n_inc, n_cand, mean_inc, mean_cand, exact_delta)
+
+    se_squared = var_inc / n_inc + var_cand / n_cand
     df = _welch_df(var_inc, var_cand, n_inc, n_cand)
     t_noninf, p_noninf, p_inferior, p_super = _one_sided_t_tests(
-        sigma * delta, spec.epsilon, se, df
+        sigma * exact_delta, spec.epsilon, se_squared, df
     )
-
-    std_pooled = math.sqrt((var_inc + var_cand) / 2) if var_inc + var_cand > 0 else 0
 
     return ObjectiveResult(
         name=spec.name,
@@ -743,8 +1142,8 @@ def _welch_samples_test(
         n_candidate=n_cand,
         mean_incumbent=mean_inc,
         mean_candidate=mean_cand,
-        delta=delta,
-        std_pooled=std_pooled,
+        delta=_finite_or_none(exact_delta),
+        std_pooled=sqrt_float(total / 2),
         t_statistic=t_noninf,
         df=df,
         p_value_noninf=_clip_p_value(p_noninf),
@@ -754,112 +1153,53 @@ def _welch_samples_test(
     )
 
 
-def _test_from_stats(
-    spec: ObjectiveSpec,
-    inc_data: Dict[str, Any],
-    cand_data: Dict[str, Any],
-) -> ObjectiveResult:
-    """Perform t-tests from aggregated statistics."""
-    mean_inc = inc_data.get("mean", 0.0)
-    std_inc = inc_data.get("std", 0.0)
-    n_inc = inc_data.get("n", 0)
-
-    mean_cand = cand_data.get("mean", 0.0)
-    std_cand = cand_data.get("std", 0.0)
-    n_cand = cand_data.get("n", 0)
-
-    if n_inc < 2 or n_cand < 2:
-        return ObjectiveResult(
-            name=spec.name,
-            test_type="welch",
-            n_incumbent=n_inc,
-            n_candidate=n_cand,
-            mean_incumbent=mean_inc,
-            mean_candidate=mean_cand,
-            delta=mean_cand - mean_inc,
-            std_pooled=None,
-            t_statistic=None,
-            df=None,
-            p_value_noninf=1.0,
-            p_value_super=1.0,
-            epsilon=spec.epsilon,
-            verdict="inconclusive",
-        )
-
-    delta = mean_cand - mean_inc
+def _test_from_stats(spec: ObjectiveSpec, inc: ArmStats, cand: ArmStats) -> ObjectiveResult:
+    """Perform t-tests from aggregated statistics (both arms are canonical summary entries)."""
     sigma = 1 if spec.direction == "maximize" else -1
-    epsilon = spec.epsilon
-
-    var_inc = std_inc ** 2
-    var_cand = std_cand ** 2
-    if _variance_is_degenerate(var_inc + var_cand, max(abs(mean_inc), abs(mean_cand))):
-        # Both reported stds are zero -> SE unestimable. Do not floor to 1e-10,
-        # which would manufacture a false Promote from a degenerate sample.
-        return _unestimable_result(spec, "welch", n_inc, n_cand, mean_inc, mean_cand)
-    se = math.sqrt(var_inc / n_inc + var_cand / n_cand)
-
-    # Welch-Satterthwaite df
-    if var_inc > 0 or var_cand > 0:
-        num = (var_inc / n_inc + var_cand / n_cand) ** 2
-        denom = (var_inc / n_inc) ** 2 / (n_inc - 1) + (var_cand / n_cand) ** 2 / (n_cand - 1)
-        df = num / denom if denom > 0 else 1
-    else:
-        df = min(n_inc, n_cand) - 1
-
-    t_noninf = (sigma * delta + epsilon) / se
-    p_noninf = 1.0 - scipy_stats.t.cdf(t_noninf, df)
-    p_inferior = scipy_stats.t.cdf(t_noninf, df)
-
-    t_super = (sigma * delta - epsilon) / se
-    p_super = 1.0 - scipy_stats.t.cdf(t_super, df)
-
-    return ObjectiveResult(
-        name=spec.name,
-        test_type="welch",
-        n_incumbent=n_inc,
-        n_candidate=n_cand,
-        mean_incumbent=mean_inc,
-        mean_candidate=mean_cand,
-        delta=delta,
-        std_pooled=math.sqrt((var_inc + var_cand) / 2),
-        t_statistic=t_noninf,
-        df=df,
-        p_value_noninf=max(1e-300, min(1.0, p_noninf)),
-        p_value_super=max(1e-300, min(1.0, p_super)),
-        p_value_inferior=max(1e-300, min(1.0, p_inferior)),
-        epsilon=epsilon,
+    assert inc.variance is not None and cand.variance is not None  # a summary entry always has a variance
+    return _welch_test(
+        spec, inc.n, cand.n, (inc.mean, inc.exact_mean, inc.variance), (cand.mean, cand.exact_mean, cand.variance), sigma
     )
 
 
 def _test_banded_objective(
     spec: ObjectiveSpec,
-    cand_data: Dict[str, Any],
+    cand_data: Optional[Dict[str, Any]],
     alpha: float,
 ) -> BandedResult:
     """Perform TOST equivalence test for banded objective.
 
     IMPORTANT: TOST uses (1 - 2α) confidence interval, not (1 - α).
     For α = 0.05, we use 90% CI.
+
+    The candidate's entry is read by ``arm_stats`` (one form, nothing defaulted). Every
+    comparison with a band edge is exact: the edges and the mean are read as the decimal
+    numbers they are written as, so a mean written ``0.3`` is on the edge of a band written
+    ``center: 0.2, tol: 0.1`` and is never inside it by rounding (F-022). The two t numerators
+    and the standard error are exact too, and only the statistics are floats.
     """
     band = spec.band or {}
     target = band.get("target")
     band_alpha = band.get("alpha", alpha)
 
-    bounds = _band_target_bounds(target)
-    if bounds is None:
+    edges = band_edges(target)
+    if edges is None:
         return BandedResult(name=spec.name, verdict="inconclusive")
-    band_lower, band_upper = bounds
+    exact_lower, exact_upper = edges
+    band_lower, band_upper = to_float(exact_lower), to_float(exact_upper)
 
-    mean, std, n = _band_candidate_stats(cand_data)
-    # Fail closed on malformed statistics: NaN/inf mean, non-integer or negative
-    # n, or (below) a NaN/negative/infinite std never become evidence.
-    if not _is_real(mean) or not math.isfinite(mean) or not _is_count(n):
+    arm = arm_stats(cand_data, spec.name)
+    if arm is None:
         return BandedResult(name=spec.name, verdict="inconclusive")
-    if n < 2:
+    mean, std, n = arm.mean, arm.std, arm.n
+    exact_mean = arm.exact_mean
+    below = exact_mean < exact_lower
+    above = exact_mean > exact_upper
+    if n < 2 or arm.variance is None:
         # Formal semantics §9.5: a point estimate outside the declared band is
         # rejected; an on-target result without the evidence TOST needs is
-        # inconclusive. With n = 0 there is no point estimate.
-        if n >= 1 and (mean < band_lower or mean > band_upper):
+        # inconclusive.
+        if below or above:
             return BandedResult(
                 name=spec.name,
                 n=n,
@@ -870,10 +1210,8 @@ def _test_banded_objective(
             )
         return BandedResult(name=spec.name, verdict="inconclusive")
 
-    if not _is_real(std) or not math.isfinite(std) or std < 0:
-        return BandedResult(name=spec.name, verdict="inconclusive")
-
-    se = std / math.sqrt(n)
+    se_squared = arm.variance / n
+    se = sqrt_float(se_squared)
     df = n - 1
 
     # TOST: Two one-sided tests
@@ -882,14 +1220,15 @@ def _test_banded_objective(
     # With se = 0 (zero sample variance) each statistic is ±∞ by the sign of
     # its numerator, so a mean strictly inside [L, U] rejects both nulls
     # (Definition 9.6); a mean on a band edge rejects neither (t = 0).
-    t1 = _t_statistic(mean - band_lower, se)
-    t2 = _t_statistic(band_upper - mean, se)
+    # The numerators are exact differences, so a tie is a tie.
+    t1 = t_statistic(exact_mean - exact_lower, se_squared)
+    t2 = t_statistic(exact_upper - exact_mean, se_squared)
 
-    p1 = 1.0 - scipy_stats.t.cdf(t1, df)
-    p2 = 1.0 - scipy_stats.t.cdf(t2, df)
+    p1 = scipy_stats.t.sf(t1, df)
+    p2 = scipy_stats.t.sf(t2, df)
 
-    # (1 - 2α) confidence interval
-    t_crit = scipy_stats.t.ppf(1 - band_alpha, df)
+    # (1 - 2α) confidence interval: the upper-tail critical value, never 1 - (1 - α)
+    t_crit = scipy_stats.t.isf(band_alpha, df)
     ci_lower = mean - t_crit * se
     ci_upper = mean + t_crit * se
 
@@ -905,60 +1244,15 @@ def _test_banded_objective(
         band_upper=band_upper,
         p_value_lower=_clip_p_value(p1),
         p_value_upper=_clip_p_value(p2),
-        verdict=_tost_verdict(p1, p2, band_alpha, mean, band_lower, band_upper),
+        verdict=_tost_verdict(p1, p2, band_alpha, below, above, exact_lower < exact_mean < exact_upper),
     )
 
 
-def _t_statistic(numerator: float, se: float) -> float:
-    """``numerator / se``, taking its limit ±∞ (or 0 for a zero numerator) when se = 0."""
-    if se > 0:
-        return numerator / se
-    if se != 0:
-        raise ValueError("standard error must be a non-negative number")
-    if numerator == 0:
-        return 0.0
-    return math.copysign(math.inf, numerator)
-
-
-def _is_real(x: Any) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
-
-
-def _is_count(n: Any) -> bool:
-    """A non-negative integer count (integral floats such as 10.0 are accepted)."""
-    if not _is_real(n) or not math.isfinite(n):
-        return False
-    return n >= 0 and n == int(n)
-
-
-def _band_target_bounds(target: Any) -> Optional[Tuple[Any, Any]]:
-    """Band bounds from ``[low, high]`` or ``{center, tol}``; None if neither form."""
-    if isinstance(target, list) and len(target) == 2:
-        return float(target[0]), float(target[1])
-    if isinstance(target, dict):
-        center = target.get("center", 0)
-        tol = target.get("tol", 0)
-        return center - tol, center + tol
-    return None
-
-
-def _band_candidate_stats(cand_data: Dict[str, Any]) -> Tuple[Any, Any, Any]:
-    """Candidate ``(mean, std, n)`` from samples (n >= 2) or aggregated stats."""
-    samples = cand_data.get("samples")
-    if samples is not None and len(samples) >= 2:
-        n = len(samples)
-        mean = sum(samples) / n
-        var = sum((x - mean) ** 2 for x in samples) / (n - 1)
-        return mean, math.sqrt(var), n
-    if samples is not None and len(samples) == 1 and cand_data.get("mean") is None:
-        # A lone sample is the point estimate unless a full aggregated mean/std/n
-        # set is supplied; a stray n alone never fabricates mean=0.
-        return samples[0], 0.0, 1
-    return cand_data.get("mean", 0.0), cand_data.get("std", 0.0), cand_data.get("n", 0)
-
-
-def _tost_verdict(p1: float, p2: float, band_alpha: float, mean: Any, band_lower: Any, band_upper: Any) -> str:
-    # Pass if max(p1, p2) < alpha, equivalently if the (1 - 2α) CI ⊂ [L, U].
+def _tost_verdict(
+    p1: float, p2: float, band_alpha: float, below: bool, above: bool, strictly_inside: bool
+) -> str:
+    # Pass if max(p1, p2) < alpha, equivalently if the (1 - 2α) CI ⊂ (L, U): a mean on an
+    # edge, or outside, never passes, whatever alpha is.
     #
     # NOTE: the in_band p-value test is *exactly* equivalent to "CI ⊂ [L, U]"
     # (t_crit uses 1 - band_alpha, i.e. the 1 - 2α interval), so a CI-based
@@ -968,11 +1262,48 @@ def _tost_verdict(p1: float, p2: float, band_alpha: float, mean: Any, band_lower
     # (mean outside [L, U]); an on-target mean whose CI merely spills past the
     # band edge is low-power evidence -> "inconclusive" -> NoDecision
     # (spec promotion-gate-io.md §5.3 and the §6 "TOST fail (power)" row).
-    if max(p1, p2) < band_alpha:
+    if strictly_inside and max(p1, p2) < band_alpha:
         return "in_band"
-    if mean < band_lower or mean > band_upper:
+    if below or above:
         return "out_of_band"
     return "inconclusive"
+
+
+# Above this many trials the tail is not summed in exact arithmetic (the sums grow with the trial count).
+EXACT_TAIL_TRIAL_LIMIT = 10_000
+# Above the limit, a quantile within this relative distance of the threshold is read as above it.
+_TAIL_FLOAT_MARGIN = 1e-9
+
+
+def _upper_bound_within(violations: int, trials: int, threshold: Any, confidence: Any, ci_upper: float) -> bool:
+    """True when the one-sided exact (Clopper-Pearson) upper bound of the violation rate is at most ``threshold``.
+
+    With ``k`` violations in ``n`` trials the bound ``u`` solves ``P(X <= k; n, u) = 1 - confidence``, and that
+    probability falls as ``u`` grows, so ``u <= threshold`` exactly when ``P(X <= k; n, threshold) <= 1 - confidence``.
+    The two numbers are read as the decimals they are written as and the tail is summed in rational
+    arithmetic, so a bound that equals the threshold passes. Beyond ``EXACT_TAIL_TRIAL_LIMIT`` trials, or
+    for a threshold or confidence outside the open ranges where the rule is stated, the float quantile is
+    used, and for a large count a quantile within a relative 1e-9 of the threshold counts as failing (the
+    safe side: a promotion is never granted on a float tie)."""
+    try:
+        t, c = exact(threshold), exact(confidence)
+    except (ValueError, TypeError):
+        return ci_upper <= threshold
+    if violations == trials:
+        return ci_upper <= threshold
+    if not (0 <= t <= 1 and 0 < c < 1):
+        return ci_upper <= threshold
+    if trials > EXACT_TAIL_TRIAL_LIMIT:
+        return ci_upper <= threshold * (1 - _TAIL_FLOAT_MARGIN)
+    a, b = t.numerator, t.denominator
+    rest = b - a
+    # term_i = C(n, i) a^i (b - a)^(n - i); the tail is sum(term_i, i <= k) / b^n.
+    term = rest**trials
+    total = term
+    for i in range(violations):
+        term = term * (trials - i) * a // ((i + 1) * rest) if rest else 0
+        total += term
+    return total * c.denominator <= (c.denominator - c.numerator) * b**trials
 
 
 def _test_chance_constraint(
@@ -987,8 +1318,14 @@ def _test_chance_constraint(
     We compute a one-sided exact upper confidence bound and pass iff
     ci_upper <= threshold.
     """
-    violations = outcome.get("violations", 0)
+    if outcome and chance_outcome_problem(outcome, "candidate"):
+        # A count that is not stated is never zero, and a stated one is a count: refuse (RFC 0015 2.4).
+        raise _evidence_error([{
+            "objective": name, "path": f"chance_outcomes.{name}", "code": "contradictory_counts",
+            "message": _COUNT_MESSAGE,
+        }])
     trials = outcome.get("trials")
+    violations = outcome.get("violations")  # absent only for an empty outcome, which has no trials: zero_trials below
 
     # Definition 9.8 precondition: n = 0 (or no trial count at all) makes the
     # chance check undefined. That is an error outcome, neither Reject nor NoDecision.
@@ -1007,42 +1344,36 @@ def _test_chance_constraint(
             code="zero_trials",
         )
 
-    if violations < 0 or violations > trials:
-        return ChanceResult(
-            name=name,
-            violations=max(0, int(violations)),
-            trials=trials,
-            observed_rate=0.0,
-            ci_lower=0.0,
-            ci_upper=1.0,
-            threshold=threshold,
-            confidence=confidence,
-            verdict="fail",
-            reason=f"Invalid violation count {violations} for {trials} trials",
-        )
-
     observed_rate = violations / trials
 
-    # Clopper-Pearson exact confidence interval
-    alpha_tail = 1 - confidence
-
+    # Clopper-Pearson exact confidence interval. The confidence goes to the quantile function as
+    # it is: 1 - (1 - confidence) rounds a small confidence to 0 and turns a failed check into a pass.
     if violations == 0:
         ci_lower = 0.0
     else:
-        ci_lower = scipy_stats.beta.ppf(alpha_tail, violations, trials - violations + 1)
+        ci_lower = scipy_stats.beta.isf(confidence, violations, trials - violations + 1)
 
     if violations == trials:
         ci_upper = 1.0
     else:
-        ci_upper = scipy_stats.beta.ppf(1 - alpha_tail, violations + 1, trials - violations)
+        ci_upper = scipy_stats.beta.ppf(confidence, violations + 1, trials - violations)
 
-    # Pass if the upper bound is at or below the allowed violation rate.
-    if ci_upper <= threshold:
+    # The decision compares the exact binomial tail at the threshold; the quantile above is for reporting.
+    passes = _upper_bound_within(violations, trials, threshold, confidence, ci_upper)
+    if passes:
         verdict = "pass"
         reason = ""
+        # The printed bound never contradicts the verdict: the exact bound is at most the threshold.
+        ci_upper = min(ci_upper, float(threshold))
     else:
         verdict = "fail"
-        reason = f"ci_upper ({ci_upper:.4f}) > threshold ({threshold})"
+        # Likewise a failing bound is printed above the threshold, however close the two are.
+        if ci_upper <= threshold:
+            ci_upper = math.nextafter(float(threshold), math.inf)
+        shown = f"{ci_upper:.4f}"
+        if float(shown) <= threshold:
+            shown = repr(ci_upper)
+        reason = f"ci_upper ({shown}) > threshold ({threshold})"
 
     return ChanceResult(
         name=name,
@@ -1179,6 +1510,15 @@ def _non_inferiority_decision(evidence: PromotionEvidence) -> Tuple[str, str]:
         return (
             "Reject",
             f"Regression beyond the allowed margin demonstrated on: {', '.join(failing)}",
+        )
+    missing = [
+        name for name, r in evidence.per_objective.items()
+        if isinstance(r, _MissingEvidenceResult)
+    ]
+    if missing:
+        return (
+            "NoDecision",
+            f"missing_statistical_evidence: no samples or complete mean/std/n for: {', '.join(missing)}",
         )
     inconclusive = _objective_names(evidence, ObjectiveResult, lambda verdict: verdict == "inconclusive")
     return (

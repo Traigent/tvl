@@ -81,7 +81,7 @@ def test_enum_pair_distinct_exact_values_are_unequal(solver):
 
 
 def test_enum_pair_distinct_exact_values_equality_is_unsat(solver):
-    result = _check(_ENUM_PAIR % "==")
+    result = _check(_ENUM_PAIR % "=")
     assert result.ok is False
     assert not getattr(result, "undecided", False)
 
@@ -95,11 +95,11 @@ def test_enum_pair_int_and_float_members_are_ill_typed(solver):
                 {"name": "a", "type": "enum[float]", "domain": [1.0, 0.5]},
                 {"name": "b", "type": "enum[int]", "domain": [1]},
             ],
-            "constraints": {"structural": [{"expr": "a == b"}]},
+            "constraints": {"structural": [{"expr": "a = b"}]},
         }
     )
     assert result.ok is False and getattr(result, "undecided", False)
-    assert result.issues[0]["code"] == "structural_ill_typed_atom"
+    assert result.issues[0]["code"] == "constraint_type_mismatch"
 
 
 # 2. merge expansion is bounded ----------------------------------------------------------
@@ -133,7 +133,7 @@ def test_ordinary_merges_still_load():
 # 3. absent literals: equality false, inequality TRUE, ordering exact ----------------------
 @pytest.mark.parametrize(
     "expr,ok",
-    [("x != 0.2", True), ("x == 0.2", False), ("x < 0.2", True), ("x > 0.2", False)],
+    [("x != 0.2", True), ("x = 0.2", False), ("x < 0.2", True), ("x > 0.2", False)],
 )
 def test_absent_numeric_enum_literal_polarity(solver, expr, ok):
     result = _check(
@@ -148,7 +148,7 @@ def test_absent_numeric_enum_literal_polarity(solver, expr, ok):
     assert not getattr(result, "undecided", False)
 
 
-@pytest.mark.parametrize("expr,ok", [("x != 'zz'", True), ("x == 'zz'", False), ("not (x == 'zz')", True)])
+@pytest.mark.parametrize("expr,ok", [("x != 'zz'", True), ("x = 'zz'", False), ("not (x = 'zz')", True)])
 def test_absent_string_enum_literal_polarity(solver, expr, ok):
     result = _check(
         f"""
@@ -163,7 +163,7 @@ def test_absent_string_enum_literal_polarity(solver, expr, ok):
 
 @pytest.mark.parametrize(
     "expr,ok,witness",
-    [("n != 2.5", True, None), ("n == 2.5", False, None), ("n > 2.5 and n < 3.5", True, 3)],
+    [("n != 2.5", True, None), ("n = 2.5", False, None), ("n > 2.5 and n < 3.5", True, 3)],
 )
 def test_int_domain_with_fractional_literal_is_ill_typed(solver, expr, ok, witness):
     # T-Eq/T-Cmp need n : elem(int) = int and 2.5 has type float; the linter rejects the atom
@@ -177,10 +177,10 @@ def test_int_domain_with_fractional_literal_is_ill_typed(solver, expr, ok, witne
         """
     )
     assert result.ok is False and getattr(result, "undecided", False)
-    assert result.issues[0]["code"] == "structural_ill_typed_atom"
+    assert result.issues[0]["code"] == "constraint_type_mismatch"
 
 
-@pytest.mark.parametrize("op,ok", [("!=", True), ("==", True)])
+@pytest.mark.parametrize("op,ok", [("!=", True), ("=", True)])
 def test_numeric_enum_vs_int_identifier(solver, op, ok):
     result = _check(
         f"""
@@ -192,24 +192,30 @@ def test_numeric_enum_vs_int_identifier(solver, op, ok):
         """
     )
     assert result.ok is ok
-    assert (result.assignment["y"] == 1) is (op == "==")
+    assert (result.assignment["y"] == 1) is (op == "=")
 
 
 @pytest.mark.parametrize(
     "tvars,expr",
     [
-        ('[{name: x, type: int, domain: {range: [0, 3]}}]', "not (ghost == 1)"),
+        ('[{name: x, type: int, domain: {range: [0, 3]}}]', "not (ghost = 1)"),
         ('[{name: x, type: int, domain: {range: [0, 3]}}, {name: b, type: bool}]', "x != b"),
-        ('[{name: x, type: "enum[str]", domain: [a, b]}]', "x < 'b'"),
-        ('[{name: x, type: int, domain: {range: [0, 3]}}]', "x == 'high'"),
+        ('[{name: x, type: int, domain: {range: [0, 3]}}]', "x = 'high'"),
     ],
-    ids=["unknown-ident", "int-vs-bool", "string-ordering", "int-vs-string"],
+    ids=["unknown-ident", "int-vs-bool", "int-vs-string"],
 )
 def test_ill_typed_atoms_fail_closed_not_unsat(solver, tvars, expr):
     result = _check(f"tvars: {tvars}\nconstraints:\n  structural: [{{expr: \"{expr}\"}}]\n")
     assert result.ok is False
     assert getattr(result, "undecided", False) is True
-    assert _codes(result) == ["structural_ill_typed_atom"]
+    assert _codes(result) == ["undeclared_tvar" if "ghost" in expr else "constraint_type_mismatch"]
+
+
+def test_string_ordering_is_a_parse_error_not_unsat(solver):
+    # An ordering takes a number on the right (tvl.ebnf comparison_atom).
+    with pytest.raises(structural_sat.StructuralParseError) as caught:
+        _check("tvars: [{name: x, type: \"enum[str]\", domain: [a, b]}]\nconstraints:\n  structural: [{expr: \"x < 'b'\"}]\n")
+    assert caught.value.code == "invalid_structural_expression"
 
 
 # 4. collection keys are rejected; '=' keys are checked ---------------------------------------
@@ -269,10 +275,9 @@ def test_ordinary_small_exponents_still_load():
 
 
 def test_overlong_expression_literal_is_a_parse_error_not_silently_rounded(solver):
-    # Expression numbers are digits and one dot (no exponent). A 5000-digit literal used to
-    # exceed Python's int->str limit inside Fraction(), and the checker then fell back to the
-    # binary64 value silently; it is now refused like any other malformed literal.
-    literal = "0." + "0" * 4999 + "1"
+    # RFC 0015 section 2.7: a literal has at most 40 significant digits (leading zeros do not
+    # count). A longer one is refused like any other malformed literal, never silently rounded.
+    literal = "0." + "1" * 41
     with pytest.raises(StructuralParseError):
         check_structural(
             {
@@ -318,7 +323,7 @@ def test_non_finite_domain_values_are_rejected(solver, decl):
 
 
 # 7. registry-backed (unresolved) domains are never decided from placeholders --------------
-@pytest.mark.parametrize("expr", ["x == 1", "x != 1"])
+@pytest.mark.parametrize("expr", ["x = 1", "x != 1"])
 def test_referenced_registry_domain_is_undecided(solver, expr):
     result = _check(
         f"""
@@ -338,7 +343,7 @@ def test_referenced_registry_enum_is_undecided(solver):
         tvars:
           - {name: m, type: "enum[str]", domain: {registry: models}}
         constraints:
-          structural: [{expr: "m == 'gpt-4'"}]
+          structural: [{expr: "m = 'gpt-4'"}]
         """
     )
     assert _codes(result) == ["structural_unresolved_domain"]
@@ -351,7 +356,7 @@ def test_unreferenced_registry_int_domain_does_not_block_a_witness(solver):
           - {name: x, type: int, domain: {registry: foo}}
           - {name: n, type: int, domain: {range: [0, 3]}}
         constraints:
-          structural: [{expr: "n == 2"}]
+          structural: [{expr: "n = 2"}]
         """
     )
     assert result.ok is True

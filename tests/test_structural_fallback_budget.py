@@ -24,7 +24,7 @@ def _bool_module(n: int, exprs):
 def test_large_boolean_product_is_undecided_within_budget(monkeypatch):
     monkeypatch.setattr(structural_sat, "cp_model", None)
     # 2**30 assignments, and the module is UNSAT on b0 alone: an unbudgeted search never ends.
-    module = _bool_module(30, ["b0 == true", "b0 == false"])
+    module = _bool_module(30, ["b0 = true", "b0 = false"])
     start = time.monotonic()
     result = check_structural(module)
     assert time.monotonic() - start < 60
@@ -34,19 +34,19 @@ def test_large_boolean_product_is_undecided_within_budget(monkeypatch):
 
 def test_small_boolean_product_still_proves_unsat(monkeypatch):
     monkeypatch.setattr(structural_sat, "cp_model", None)
-    result = check_structural(_bool_module(8, ["b0 == true", "b0 == false"]))
+    result = check_structural(_bool_module(8, ["b0 = true", "b0 = false"]))
     assert result.ok is False and not getattr(result, "undecided", False)
 
 
 def test_boolean_witness_found_within_budget_is_sat(monkeypatch):
     monkeypatch.setattr(structural_sat, "cp_model", None)
-    result = check_structural(_bool_module(30, ["b29 == true"]))
+    result = check_structural(_bool_module(30, ["b29 = true"]))
     assert result.ok is True
 
 
 def test_core_reduction_shares_the_budget(monkeypatch):
     monkeypatch.setattr(structural_sat, "cp_model", None)
-    module = _bool_module(3, ["b0 == true", "b0 == false", "b1 == true"])
+    module = _bool_module(3, ["b0 = true", "b0 = false", "b1 = true"])
     full = check_structural(module)
     assert full.ok is False and full.unsat_core  # default budget: a core is reported
 

@@ -24,6 +24,9 @@ from .promotion_monitor import evaluate_promotion_monitor
 VERDICTS = ("met", "not_met", "design_too_small", "not_shown")
 _CTX = Context(prec=100, Emax=MAX_EMAX, Emin=MIN_EMIN)
 _GUARD = Decimal(10) ** -30
+# The approximations carry 100 digits, so an absolute error of about 1e-95 whatever the threshold: a threshold within 1e-60
+# of 0 or 1 is never decided on the approximation, which would round it onto the edge and lose the sign of the difference.
+_ABSOLUTE_GUARD = Decimal(10) ** -60
 # The search for the smallest n that reaches the planning target stops here.
 PLANNING_N_LIMIT = 700
 PLANNING_TARGET = Fraction(8, 10)
@@ -81,8 +84,12 @@ def join_requirement_verdicts(verdicts: Sequence[str]) -> str:
 
 
 def monitor_answer(req: Mapping_, mon: Mapping_, n: int, k: int, complete: bool = True) -> Dict[str, Any]:
-    """The promotion monitor's own answer for a count outcome (the gate's code path)."""
-    return evaluate_promotion_monitor(req, mon, {"n": n, "k": k, "complete": complete})
+    """The promotion monitor's own answer for a count outcome (the gate's code path).
+
+    The caller states ``n`` resolved units and ``k`` violating among them; ``u`` and ``pl`` are
+    written as 0 because this is a stated hypothetical or a report over resolved counts, never
+    bundle evidence (a bundle must state both, see ``monitor_outcome_problem``)."""
+    return evaluate_promotion_monitor(req, mon, {"n": n, "k": k, "u": 0, "pl": 0, "complete": complete})
 
 
 def _decision(mon: Mapping_) -> Mapping_:
@@ -153,7 +160,7 @@ def _cmp(value: Decimal, threshold: Fraction, exact: Callable[[], Fraction]) -> 
     t = _dec(threshold)
     with localcontext(_CTX):
         diff = value - t
-        guard = _GUARD * min(t, 1 - t) if 0 < t < 1 else _GUARD
+        guard = max(_GUARD * min(t, 1 - t) if 0 < t < 1 else _GUARD, _ABSOLUTE_GUARD)
         if abs(diff) > guard:
             return 1 if diff > 0 else -1
     e = exact()

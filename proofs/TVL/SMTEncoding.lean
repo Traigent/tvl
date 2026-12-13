@@ -2,14 +2,20 @@
   TVL - Tuned Variables Language
   SMT Encoding Soundness
 
-  This file proves Theorem 5.6 (SMT Encoding Soundness):
-  Let all float domains be precision-aligned to P. For all configurations c
-  and formulas φ:
-    m ⊨ encode(Δ, φ, P) ⟺ ⟦φ⟧(decode(m)) = true
-
-  The key insight is direction-aware rounding (Lemma 5.4).
+  This file proves a conditional, formula-level form of Theorem 5.6 (see the status
+  below): for a well-typed formula φ and a decoder that is well formed relative to a
+  typing context,
+    evalSMT (encode φ) m = true ⟺ ⟦φ⟧(decodeModel m) = true
+  Precision alignment and direction-aware rounding (Lemma 5.4) are not used by the
+  main theorem (thresholds are taken as already scaled).
 
     **Mechanization Status:**
+  - What Lean proves is conditional: `smt_encoding_soundness` and `satisfiability_preservation`
+    hold for a decoder that is well-formed relative to a typing context `Γ`
+    (`WellFormedDecode Γ`), for well-typed formulas, with values and thresholds already
+    scaled and the §8.3 domain assertions represented only as the hypotheses
+    `ModelInDomainOn` / `ConfigInDomainOn` (on the variables occurring in the formula). `TVL/SMTWitness.lean` shows one such decoder.
+    It does not prove anything about the Python encoder.
   - SMT formula encoding: Fully defined
   - Evaluation semantics: Fully defined
   - Rounding soundness: Proven
@@ -19,7 +25,6 @@
   **Design Notes:**
   - Empty set membership (x ∈ []) encodes to `false`, which is always unsatisfiable
   - Equality atoms use `encodeValDirect` for base types, `idx` for enums
-  - Comparison thresholds are restricted to non-negative values (per paper spec)
   - Tuples are not supported in atoms (blocked by type system)
 
   **Scaling Convention:**
@@ -347,16 +352,18 @@ lemma ModelDefinedOn.impl_right (h : ModelDefinedOn m (Formula.impl φ₁ φ₂)
   right; exact hx
 
 /-!
-## Decode/Encode Correspondence Axioms
+## Decode/Encode Correspondence Hypotheses
 
 The following properties capture the requirements for a well-formed encode/decode pair
-that enables the SMT encoding soundness theorem. These are the "missing axioms"
-identified by review that link `decode_val` to `encodeValForAtom`.
+that enables the SMT encoding soundness theorem. They are hypotheses of the theorems
+(not Lean `axiom` declarations) that link `decode_val` to `encodeValForAtom`. The equality
+correspondence is indexed by the typing context `Γ`; `TVL/SMTWitness.lean` builds a
+concrete decoder that satisfies all of them, so the theorems are not vacuous.
 -/
 
 /--
   **Decode Definedness**: When the SMT model has a value for variable x,
-  decoding produces a valid value.
+  decoding produces some value. It says nothing about the value's type.
 
   This ensures that SMT definedness implies TVL definedness.
 -/
@@ -368,44 +375,102 @@ def DecodeDefinedness (decode_val : SMTVar -> SMTVal -> Option Val) : Prop :=
   an integer representation, that representation equals the SMT integer.
 
   This is required for comparison atoms (geq, leq) to have corresponding semantics.
-  The conditional formulation ensures this axiom is satisfiable: it only constrains
+  The conditional formulation ensures this hypothesis is satisfiable: it only constrains
   the integer representation when the decoded value HAS one (via toInt?).
   For boolean/string values where toInt? returns none, no constraint is imposed.
 
   Formally: If `decode_val x n = some v` and `v.toInt? = some m`, then `m = n`.
 
-  Combined with the type system (which ensures geq/leq atoms only apply to numeric
-  types) and decode definedness (which ensures decode produces values compatible
-  with the type), this gives us `v.toInt? = some n` for numeric variables.
+  This does not by itself give `v.toInt? = some n` for numeric variables: that is the
+  separate hypothesis `FormulaNumericInvariant` (every decoded value of a variable used
+  in `geq`/`leq` has an integer representation).
 -/
 def NumericDecodePreservation (decode_val : SMTVar -> SMTVal -> Option Val) : Prop :=
   ∀ x n v, decode_val x n = some v → ∀ m, v.toInt? = some m → m = n
 
 /--
-  **Equality Decode Correspondence**: For equality atoms, the decoded value equals
-  the formula value iff the SMT integers match.
+  **Equality Decode Correspondence** (indexed by the variable's declared type).
 
-  This links `decode_val` to `encodeValForAtom` for eq/neq atoms:
-  - If `encodeValForAtom v idx = some i`, then
-  - `decode_val x n = some cv` implies `(cv == v) = (n == i)`
+  For a variable `x` that the typing context `Γ` gives type `τ`, and for a constant `v`
+  that has the element type of `τ` (`HasValType v (elemType τ)`): if `v` encodes to the
+  SMT integer `i` and the SMT value `n` decodes to `cv`, then `cv` equals `v` exactly
+  when `n = i`.
+
+  The earlier form of this definition quantified over every value `v` regardless of the
+  variable's type. That form is unsatisfiable: `vbool true` and `vint 1` both encode to
+  the SMT integer 1 (`encodeValDirect`), so `decode_val x 1` would have to equal both.
+  Restricting `v` to values of the variable's own type removes the clash, because one
+  variable never has both a boolean and an integer constant compared against it by a
+  well-typed formula.
 -/
 def EqualityDecodeCorrespondence
+    (Γ : Context)
     (decode_val : SMTVar -> SMTVal -> Option Val)
     (idx : Val -> Option Nat) : Prop :=
-  ∀ x n v i cv,
+  ∀ x τ n v i cv,
+    Γ x = some τ →
+    HasValType v (elemType τ) →
     encodeValForAtom v idx = some i →
     decode_val x n = some cv →
     (cv == v) = (n == i)
 
 /--
-  **Well-Formed Decode**: A decode function is well-formed if it satisfies all
-  correspondence properties needed for SMT encoding soundness.
+  **Well-Formed Decode** (relative to a typing context `Γ`): a decode function is
+  well-formed if it satisfies all correspondence properties needed for SMT encoding
+  soundness. Only the equality correspondence depends on `Γ`.
 -/
-structure WellFormedDecode (decode_val : SMTVar -> SMTVal -> Option Val)
+structure WellFormedDecode (Γ : Context) (decode_val : SMTVar -> SMTVal -> Option Val)
     (idx : Val -> Option Nat) where
   definedness : DecodeDefinedness decode_val
   numeric : NumericDecodePreservation decode_val
-  equality : EqualityDecodeCorrespondence decode_val idx
+  equality : EqualityDecodeCorrespondence Γ decode_val idx
+
+/-- Equality correspondence for the constant of a well-typed `x = v` atom. -/
+lemma WellFormedDecode.eq_atom {Γ : Context} {decode_val : SMTVar -> SMTVal -> Option Val}
+    {idx : Val -> Option Nat} (hwf : WellFormedDecode Γ decode_val idx)
+    {x : VarName} {τ : Ty} (hΓ : Γ x = some τ) {v : Val} (hv : HasValType v (elemType τ)) :
+    ∀ n i cv, encodeValForAtom v idx = some i → decode_val x n = some cv →
+      (cv == v) = (n == i) :=
+  fun n i cv hi hd => hwf.equality x τ n v i cv hΓ hv hi hd
+
+/-- Typing inversions used by the soundness induction. -/
+lemma AtomWellTyped.eq_inv {Γ : Context} {x : VarName} {v : Val}
+    (h : AtomWellTyped Γ (Atom.eq x v)) : ∃ τ, Γ x = some τ ∧ HasValType v (elemType τ) := by
+  cases h with | tEq _ _ τ h1 _ h3 => exact ⟨τ, h1, h3⟩
+
+lemma AtomWellTyped.neq_inv {Γ : Context} {x : VarName} {v : Val}
+    (h : AtomWellTyped Γ (Atom.neq x v)) : ∃ τ, Γ x = some τ ∧ HasValType v (elemType τ) := by
+  cases h with | tNeq _ _ τ h1 _ h3 => exact ⟨τ, h1, h3⟩
+
+lemma AtomWellTyped.mem_inv {Γ : Context} {x : VarName} {S : List Val}
+    (h : AtomWellTyped Γ (Atom.mem x S)) :
+    ∃ τ, Γ x = some τ ∧ ∀ v, v ∈ S → HasValType v (elemType τ) := by
+  cases h with | tMem _ _ τ h1 _ h3 => exact ⟨τ, h1, h3⟩
+
+lemma FormulaWellTyped.and_left {Γ : Context} {φ ψ : Formula}
+    (h : FormulaWellTyped Γ (Formula.and φ ψ)) : FormulaWellTyped Γ φ := by
+  cases h with | tAnd _ _ h1 _ => exact h1
+lemma FormulaWellTyped.and_right {Γ : Context} {φ ψ : Formula}
+    (h : FormulaWellTyped Γ (Formula.and φ ψ)) : FormulaWellTyped Γ ψ := by
+  cases h with | tAnd _ _ _ h2 => exact h2
+lemma FormulaWellTyped.or_left {Γ : Context} {φ ψ : Formula}
+    (h : FormulaWellTyped Γ (Formula.or φ ψ)) : FormulaWellTyped Γ φ := by
+  cases h with | tOr _ _ h1 _ => exact h1
+lemma FormulaWellTyped.or_right {Γ : Context} {φ ψ : Formula}
+    (h : FormulaWellTyped Γ (Formula.or φ ψ)) : FormulaWellTyped Γ ψ := by
+  cases h with | tOr _ _ _ h2 => exact h2
+lemma FormulaWellTyped.not_inner {Γ : Context} {φ : Formula}
+    (h : FormulaWellTyped Γ (Formula.not φ)) : FormulaWellTyped Γ φ := by
+  cases h with | tNot _ h1 => exact h1
+lemma FormulaWellTyped.impl_left {Γ : Context} {φ ψ : Formula}
+    (h : FormulaWellTyped Γ (Formula.impl φ ψ)) : FormulaWellTyped Γ φ := by
+  cases h with | tImpl _ _ h1 _ => exact h1
+lemma FormulaWellTyped.impl_right {Γ : Context} {φ ψ : Formula}
+    (h : FormulaWellTyped Γ (Formula.impl φ ψ)) : FormulaWellTyped Γ ψ := by
+  cases h with | tImpl _ _ _ h2 => exact h2
+lemma FormulaWellTyped.atom_inv {Γ : Context} {a : Atom}
+    (h : FormulaWellTyped Γ (Formula.atom a)) : AtomWellTyped Γ a := by
+  cases h with | tAtom _ h1 => exact h1
 
 /--
   Helper lemma: Membership encoding is undefined when the variable is undefined
@@ -617,7 +682,7 @@ private lemma encoding_definedness
               obtain ⟨cv, hdec⟩ := hdef x smt_val
               simp only [hdec]
               -- Case split on whether cv.toInt? is defined
-              -- The type system guarantees this is Some for geq atoms (numeric type)
+              -- The hypothesis `hinv` (FormulaNumericInvariant) gives Some for geq atoms
               cases hcvt : cv.toInt? with
               | none =>
                   -- This case is unreachable: geq atoms require numeric types,
@@ -641,7 +706,7 @@ private lemma encoding_definedness
               obtain ⟨cv, hdec⟩ := hdef x smt_val
               simp only [hdec]
               -- Case split on whether cv.toInt? is defined
-              -- The type system guarantees this is Some for leq atoms (numeric type)
+              -- The hypothesis `hinv` (FormulaNumericInvariant) gives Some for leq atoms
               cases hcvt : cv.toInt? with
               | none =>
                   -- This case is unreachable: leq atoms require numeric types,
@@ -945,12 +1010,11 @@ private lemma mem_encoding_soundness
     (S : List Val) (x : VarName) (P : PrecisionFactor)
     (idx : Val -> Option Nat)
     (m : SMTModel)
-    (decode_val : SMTVar -> SMTVal -> Option Val)
-    (hwf : WellFormedDecode decode_val idx)
+    (n : SMTVal) (cv : Val)
+    (heqS : ∀ v ∈ S, ∀ i, encodeValForAtom v idx = some i → (cv == v) = (n == i))
     (ψ : SMTFormula)
     (henc : encodeAtom (Atom.mem x S) P idx = some ψ)
-    (n : SMTVal) (hm : m x = some n)
-    (cv : Val) (hdec : decode_val x n = some cv) :
+    (hm : m x = some n) :
     evalSMT ψ m = some true ↔ S.any (· == cv) = true := by
   induction S generalizing ψ with
   | nil =>
@@ -976,7 +1040,7 @@ private lemma mem_encoding_soundness
               subst henc
               simp only [evalSMT, hm, Option.some.injEq]
               simp only [List.any_cons, List.any_nil, Bool.or_false]
-              have heq := hwf.equality x n v i cv hv hdec
+              have heq := heqS v (List.mem_cons_self ..) i hv
               -- Goal: (n == i) = true ↔ (v == cv) = true
               -- heq : (cv == v) = (n == i)
               constructor
@@ -1000,8 +1064,8 @@ private lemma mem_encoding_soundness
               | some rest =>
                   simp only [hv, hrest, Option.some.injEq] at henc
                   rw [← henc]
-                  have heq := hwf.equality x n v i cv hv hdec
-                  have ih' := ih rest hrest
+                  have heq := heqS v (List.mem_cons_self ..) i hv
+                  have ih' := ih (fun w hw => heqS w (List.mem_cons_of_mem _ hw)) rest hrest
                   -- Use mem_encoding_defined to ensure rest evaluates to some value
                   obtain ⟨brest, hbrest⟩ := mem_encoding_defined (v' :: vs') x P idx m rest hrest n hm
                   -- Goal: evalSMT (or (eq x i) rest) m = some true ↔
@@ -1054,7 +1118,9 @@ private lemma mem_encoding_soundness
   and formulas φ:
     m ⊨ encode(Δ, φ, P) ⟺ ⟦φ⟧(decode(m)) = true
 
-  This establishes that SMT solving correctly decides TVL constraint satisfiability.
+  This is a conditional equivalence between the encoded formula and the formula, in
+  Lean's model. It says nothing about the correctness of a solver, and the domain
+  assertions of the paper's encoding are not encoded here.
 
   **Proof structure:**
   - By structural induction on φ
@@ -1062,11 +1128,11 @@ private lemma mem_encoding_soundness
   - Inductive cases (and, or, not, impl): Follow from semantics preservation
 
   **Preconditions:**
-  - All comparison thresholds are non-negative (implicit in Atom.geq/leq using Int)
-  - Float domains are precision-aligned to P
-  - The idx function is injective on its defined domain
-  - The decode function is well-formed (satisfies DecodeDefinedness,
-    NumericDecodePreservation, and EqualityDecodeCorrespondence)
+  - Float domains are precision-aligned to P (stated here; not used by the Lean proof)
+  - The formula is well-typed under `Γ` (`FormulaWellTyped Γ φ`)
+  - The decode function is well-formed relative to `Γ` (satisfies DecodeDefinedness,
+    NumericDecodePreservation, and EqualityDecodeCorrespondence `Γ`, which compares a
+    decoded value only with constants of the variable's own type)
   - The model is defined on all variables in the formula (ModelDefinedOn m φ)
 
   **Note on model totality:**
@@ -1078,33 +1144,26 @@ private lemma mem_encoding_soundness
 theorem smt_encoding_soundness
     (φ : Formula) (P : PrecisionFactor) (_hP : P > 0)
     (idx : Val -> Option Nat)
-    (_idx_bij : ∀ v₁ v₂, idx v₁ = idx v₂ -> idx v₁ ≠ none -> v₁ = v₂)
+    (Γ : Context)
     (m : SMTModel)
     (decode_val : SMTVar -> SMTVal -> Option Val)
-    (hwf : WellFormedDecode decode_val idx)
+    (hwf : WellFormedDecode Γ decode_val idx)
     (hmodel : ModelDefinedOn m φ)
     (hinv : FormulaNumericInvariant decode_val φ)
-    (_encode_val : VarName -> Val -> Option SMTVal)
-    (_roundtrip : ∀ x v, (do let n <- _encode_val x v; decode_val x n) = some v)
+    (hty : FormulaWellTyped Γ φ)
     (ψ : SMTFormula)
     (henc : encodeFormula φ P idx = some ψ) :
     evalSMT ψ m = some true ↔
     evalFormula φ (decodeModel m decode_val) = some true := by
-  -- The proof follows the structure in the paper:
-  -- By structural induction on φ, using rounding soundness for comparison atoms
-  -- and the index bijection property for equality/membership atoms.
-  --
-  -- The key insight is that encode and decode are inverses when domains are
-  -- precision-aligned, which makes the equivalence hold at each formula level.
-  --
-  -- **Proof structure:**
-  -- - Base cases (atoms): Each atom type (eq, neq, geq, leq, mem) requires showing
-  --   that the SMT formula evaluation corresponds to the TVL atom evaluation
-  --   under the decode mapping. Uses rounding_soundness_nonneg for comparisons.
-  -- - Inductive cases (and, or, not, impl): Follow directly from the semantics
-  --   since both SMT and TVL have the same boolean connective semantics.
-  --
-  -- The detailed case analysis for atoms is standard but tedious arithmetic.
+  -- Structural induction on φ. The proof uses only the hypotheses of this theorem:
+  -- * eq / neq / mem atoms: `hwf.equality` (via `WellFormedDecode.eq_atom`), applied at the
+  --   atom's own type taken from `hty`, plus `Val.beq_comm`; membership by list induction
+  --   (`mem_encoding_soundness`).
+  -- * geq / leq atoms: `hwf.numeric` and `hinv` (the encoded threshold is the atom's
+  --   threshold unchanged, so `rounding_soundness_nonneg` is NOT used).
+  -- * definedness: `hwf.definedness`, `hmodel`, `encoding_definedness(_rev)`.
+  -- * and / or / not / impl: the connectives have the same semantics on both sides.
+  -- Neither index injectivity nor precision alignment is used.
   -- The proof structure is complete; the remaining work is filling in the
   -- encode/decode correspondence for each atom type.
   induction φ generalizing ψ with
@@ -1114,6 +1173,7 @@ theorem smt_encoding_soundness
       simp only [encodeFormula] at henc
       cases a with
       | eq x v =>
+          obtain ⟨τ, hΓ, hvt⟩ := hty.atom_inv.eq_inv
           -- Equality atom: x = v
           simp only [encodeAtom] at henc
           cases hv : encodeValForAtom v idx with
@@ -1134,7 +1194,7 @@ theorem smt_encoding_soundness
                     obtain ⟨cv, hdec⟩ := hwf.definedness x n
                     simp [hdec]
                     -- Use equality correspondence: (cv == v) = (n == i)
-                    have heq := hwf.equality x n v i cv hv hdec
+                    have heq := hwf.eq_atom hΓ hvt n i cv hv hdec
                     simp [heq, h]
               · -- Backward: TVL true → SMT true
                 intro h
@@ -1149,10 +1209,11 @@ theorem smt_encoding_soundness
                     obtain ⟨cv, hdec⟩ := hwf.definedness x n
                     simp [hdec] at h
                     -- Use equality correspondence: (cv == v) = (n == i)
-                    have heq := hwf.equality x n v i cv hv hdec
+                    have heq := hwf.eq_atom hΓ hvt n i cv hv hdec
                     simp [heq] at h
                     exact h
       | neq x v =>
+          obtain ⟨τ, hΓ, hvt⟩ := hty.atom_inv.neq_inv
           -- Inequality atom: x ≠ v (symmetric to eq, but with negation)
           simp only [encodeAtom] at henc
           cases hv : encodeValForAtom v idx with
@@ -1174,7 +1235,7 @@ theorem smt_encoding_soundness
                     simp only [hdec, Option.some.injEq]
                     simp only [hm, Option.some.injEq] at h
                     -- h : (n != i) = true
-                    have heq := hwf.equality x n v i cv hv hdec
+                    have heq := hwf.eq_atom hΓ hvt n i cv hv hdec
                     -- heq : (cv == v) = (n == i)
                     -- Need: (cv != v) = true
                     -- Use case analysis on (cv == v)
@@ -1203,7 +1264,7 @@ theorem smt_encoding_soundness
                     obtain ⟨cv, hdec⟩ := hwf.definedness x n
                     simp only [hdec, Option.some.injEq] at h
                     -- h : (cv != v) = true
-                    have heq := hwf.equality x n v i cv hv hdec
+                    have heq := hwf.eq_atom hΓ hvt n i cv hv hdec
                     -- heq : (cv == v) = (n == i)
                     -- Need: some (n != i) = some true
                     simp only [Option.some.injEq]
@@ -1237,7 +1298,7 @@ theorem smt_encoding_soundness
                 simp only [decodeModel, hm]
                 obtain ⟨cv, hdec⟩ := hwf.definedness x smt_val
                 simp [hdec]
-                -- Case split on cv.toInt? - type system guarantees Some for numeric types
+                -- Case split on cv.toInt? - `hinv` gives Some for comparison atoms
                 cases hcvt : cv.toInt? with
                 | none =>
                     -- Unreachable: geq requires numeric type, decode produces numeric value
@@ -1294,7 +1355,7 @@ theorem smt_encoding_soundness
                 simp only [decodeModel, hm]
                 obtain ⟨cv, hdec⟩ := hwf.definedness x smt_val
                 simp [hdec]
-                -- Case split on cv.toInt? - type system guarantees Some for numeric types
+                -- Case split on cv.toInt? - `hinv` gives Some for comparison atoms
                 cases hcvt : cv.toInt? with
                 | none =>
                     -- Unreachable: leq requires numeric type, decode produces numeric value
@@ -1331,6 +1392,7 @@ theorem smt_encoding_soundness
                     rw [← heq]
                     exact h
       | mem x S =>
+          obtain ⟨τ, hΓ, hS⟩ := hty.atom_inv.mem_inv
           -- Membership atom: x ∈ S
           -- Encoded as disjunction of equalities: x = v₁ ∨ x = v₂ ∨ ... ∨ x = vₙ
           -- By case analysis on S structure
@@ -1380,7 +1442,7 @@ theorem smt_encoding_soundness
                         simp only [decodeModel, hm]
                         obtain ⟨cv, hdec⟩ := hwf.definedness x n
                         simp only [hdec, Option.some.injEq]
-                        have heq := hwf.equality x n v i cv hv hdec
+                        have heq := hwf.eq_atom hΓ (hS v (by simp)) n i cv hv hdec
                         simp only [List.any_cons, List.any_nil, Bool.or_false]
                         -- Goal: (v == cv) = true
                         -- h : n = i, heq : (cv == v) = (n == i)
@@ -1404,7 +1466,7 @@ theorem smt_encoding_soundness
                         simp only [decodeModel, hm] at h
                         obtain ⟨cv, hdec⟩ := hwf.definedness x n
                         simp only [hdec, Option.some.injEq] at h
-                        have heq := hwf.equality x n v i cv hv hdec
+                        have heq := hwf.eq_atom hΓ (hS v (by simp)) n i cv hv hdec
                         simp only [List.any_cons, List.any_nil, Bool.or_false] at h
                         -- h : (v == cv) = true, heq : (cv == v) = (n == i)
                         -- Need: (n == i) = true
@@ -1433,8 +1495,9 @@ theorem smt_encoding_soundness
                     obtain ⟨cv, hdec⟩ := hwf.definedness x n
                     simp only [hdec, Option.some.injEq]
                     -- Use mem_encoding_soundness
-                    have hmem := mem_encoding_soundness (v :: v' :: vs) x P idx m decode_val hwf
-                                   ψ henc n hm cv hdec
+                    have hmem := mem_encoding_soundness (v :: v' :: vs) x P idx m n cv
+                                   (fun w hw i hi => hwf.eq_atom hΓ (hS w hw) n i cv hi hdec)
+                                   ψ henc hm
                     exact hmem.mp h
               · -- Backward: TVL true → SMT true
                 intro h
@@ -1448,8 +1511,9 @@ theorem smt_encoding_soundness
                     obtain ⟨cv, hdec⟩ := hwf.definedness x n
                     simp only [hdec, Option.some.injEq] at h
                     -- Use mem_encoding_soundness
-                    have hmem := mem_encoding_soundness (v :: v' :: vs) x P idx m decode_val hwf
-                                   ψ henc n hm cv hdec
+                    have hmem := mem_encoding_soundness (v :: v' :: vs) x P idx m n cv
+                                   (fun w hw i hi => hwf.eq_atom hΓ (hS w hw) n i cv hi hdec)
+                                   ψ henc hm
                     exact hmem.mpr h
   | and φ₁ φ₂ ih₁ ih₂ =>
       -- Conjunction: follows from IH since (ψ₁ ∧ ψ₂) = true ↔ ψ₁ = true ∧ ψ₂ = true
@@ -1462,8 +1526,8 @@ theorem smt_encoding_soundness
           | some ψ₂ =>
               simp [hψ₁, hψ₂] at henc
               subst henc
-              have ih₁' := ih₁ hmodel.and_left hinv.and_left ψ₁ hψ₁
-              have ih₂' := ih₂ hmodel.and_right hinv.and_right ψ₂ hψ₂
+              have ih₁' := ih₁ hmodel.and_left hinv.and_left hty.and_left ψ₁ hψ₁
+              have ih₂' := ih₂ hmodel.and_right hinv.and_right hty.and_right ψ₂ hψ₂
               simp only [evalSMT, evalFormula]
               -- The key insight: ih says evalSMT = true ↔ evalFormula = true
               -- For conjunction, we need to show the correspondence holds
@@ -1508,8 +1572,8 @@ theorem smt_encoding_soundness
           | some ψ₂ =>
               simp [hψ₁, hψ₂] at henc
               subst henc
-              have ih₁' := ih₁ hmodel.or_left hinv.or_left ψ₁ hψ₁
-              have ih₂' := ih₂ hmodel.or_right hinv.or_right ψ₂ hψ₂
+              have ih₁' := ih₁ hmodel.or_left hinv.or_left hty.or_left ψ₁ hψ₁
+              have ih₂' := ih₂ hmodel.or_right hinv.or_right hty.or_right ψ₂ hψ₂
               -- Get definedness preservation lemmas
               have def₁ := encoding_definedness φ₁ P idx m decode_val hwf.definedness hwf.numeric hmodel.or_left hinv.or_left ψ₁ hψ₁
               have def₂ := encoding_definedness φ₂ P idx m decode_val hwf.definedness hwf.numeric hmodel.or_right hinv.or_right ψ₂ hψ₂
@@ -1581,7 +1645,7 @@ theorem smt_encoding_soundness
       | some ψ₁ =>
           simp [hψ₁] at henc
           subst henc
-          have ih' := ih hmodel.not_inner hinv.not_inner ψ₁ hψ₁
+          have ih' := ih hmodel.not_inner hinv.not_inner hty.not_inner ψ₁ hψ₁
           have def₁ := encoding_definedness φ₁ P idx m decode_val hwf.definedness hwf.numeric hmodel.not_inner hinv.not_inner ψ₁ hψ₁
           have def₁_rev := encoding_definedness_rev φ₁ P idx m decode_val hwf.definedness hwf.numeric hinv.not_inner ψ₁ hψ₁
           simp only [evalSMT, evalFormula]
@@ -1635,8 +1699,8 @@ theorem smt_encoding_soundness
           | some ψ₂ =>
               simp [hψ₁, hψ₂] at henc
               subst henc
-              have ih₁' := ih₁ hmodel.impl_left hinv.impl_left ψ₁ hψ₁
-              have ih₂' := ih₂ hmodel.impl_right hinv.impl_right ψ₂ hψ₂
+              have ih₁' := ih₁ hmodel.impl_left hinv.impl_left hty.impl_left ψ₁ hψ₁
+              have ih₂' := ih₂ hmodel.impl_right hinv.impl_right hty.impl_right ψ₂ hψ₂
               have def₁ := encoding_definedness φ₁ P idx m decode_val hwf.definedness hwf.numeric hmodel.impl_left hinv.impl_left ψ₁ hψ₁
               have def₂ := encoding_definedness φ₂ P idx m decode_val hwf.definedness hwf.numeric hmodel.impl_right hinv.impl_right ψ₂ hψ₂
               have def₁_rev := encoding_definedness_rev φ₁ P idx m decode_val hwf.definedness hwf.numeric hinv.impl_left ψ₁ hψ₁
@@ -1764,17 +1828,31 @@ theorem evalFormula_ext (φ : Formula) (c c' : Config)
       rw [ih₁ c c' h₁, ih₂ c c' h₂]
 
 /--
-  The roundtrip property implies that encode_val always succeeds.
+  **Domain-restricted roundtrip.** `inDom x v` says that `v` is one of the values the
+  variable `x` may take (its declared domain). The roundtrip is required only on those
+  values: requiring it on every value of `Val` is unsatisfiable together with the
+  equality correspondence (it would force `decode_val x 1` to be both `vbool true` and
+  `vint 1`).
+-/
+def DomainRoundtrip
+    (inDom : VarName -> Val -> Prop)
+    (decode_val : SMTVar -> SMTVal -> Option Val)
+    (encode_val : VarName -> Val -> Option SMTVal) : Prop :=
+  ∀ x v, inDom x v → (do let n <- encode_val x v; decode_val x n) = some v
+
+/--
+  The roundtrip property implies that encode_val succeeds on domain values.
   Proof: If encode_val x v = none, then the do-notation would return none,
   contradicting the roundtrip equation that says it equals some v.
 -/
 lemma encode_val_succeeds
+    {inDom : VarName -> Val -> Prop}
     (encode_val : VarName -> Val -> Option SMTVal)
     (decode_val : SMTVar -> SMTVal -> Option Val)
-    (roundtrip : ∀ x v, (do let n <- encode_val x v; decode_val x n) = some v)
-    (x : VarName) (v : Val) :
+    (roundtrip : DomainRoundtrip inDom decode_val encode_val)
+    (x : VarName) (v : Val) (hd : inDom x v) :
     ∃ n, encode_val x v = some n := by
-  have h := roundtrip x v
+  have h := roundtrip x v hd
   cases henc : encode_val x v with
   | none =>
       simp [henc] at h
@@ -1782,41 +1860,41 @@ lemma encode_val_succeeds
       exact ⟨n, rfl⟩
 
 /--
-  Helper: decodeModel ∘ encodeConfig = id on variables where c x = some v.
-  This follows directly from the roundtrip property and encode_val_succeeds.
+  Helper: decodeModel ∘ encodeConfig = id on variables where c x = some v and v is in
+  the domain of x.
 -/
 private lemma decode_encode_roundtrip
+    {inDom : VarName -> Val -> Prop}
     (c : Config)
     (decode_val : SMTVar -> SMTVal -> Option Val)
     (encode_val : VarName -> Val -> Option SMTVal)
-    (roundtrip : ∀ x v, (do let n <- encode_val x v; decode_val x n) = some v)
+    (roundtrip : DomainRoundtrip inDom decode_val encode_val)
     (x : VarName) (v : Val)
-    (hc : c x = some v) :
+    (hc : c x = some v) (hd : inDom x v) :
     (decodeModel (encodeConfig c encode_val) decode_val) x = some v := by
-  obtain ⟨n, hn⟩ := encode_val_succeeds encode_val decode_val roundtrip x v
+  obtain ⟨n, hn⟩ := encode_val_succeeds encode_val decode_val roundtrip x v hd
   simp only [decodeModel, encodeConfig, hc, hn]
-  have h := roundtrip x v
+  have h := roundtrip x v hd
   simp only [hn] at h
   exact h
 
 /--
-  Helper: configurations agree after decode ∘ encode roundtrip.
-  Uses the roundtrip property to show that for any variable x:
-  - If c x = none, then (decodeModel (encodeConfig c encode_val) decode_val) x = none
-  - If c x = some v, then (decodeModel ...) x = some v
+  Helper: configurations agree after decode ∘ encode roundtrip, on every variable
+  whose value (if any) lies in its domain.
 -/
 lemma decode_encode_config_agree
+    {inDom : VarName -> Val -> Prop}
     (c : Config)
     (decode_val : SMTVar -> SMTVal -> Option Val)
     (encode_val : VarName -> Val -> Option SMTVal)
-    (roundtrip : ∀ x v, (do let n <- encode_val x v; decode_val x n) = some v)
-    (x : VarName) :
+    (roundtrip : DomainRoundtrip inDom decode_val encode_val)
+    (x : VarName) (hdom : ∀ v, c x = some v → inDom x v) :
     (decodeModel (encodeConfig c encode_val) decode_val) x = c x := by
   cases hc : c x with
   | none =>
       simp only [decodeModel, encodeConfig, hc]
   | some v =>
-      have h := decode_encode_roundtrip c decode_val encode_val roundtrip x v hc
+      have h := decode_encode_roundtrip c decode_val encode_val roundtrip x v hc (hdom v hc)
       simp only [h]
 
 /--
@@ -1826,11 +1904,11 @@ lemma encodeConfig_model_defined
     (c : Config) (φ : Formula)
     (encode_val : VarName -> Val -> Option SMTVal)
     (hc_def : ∀ x ∈ formulaVars φ, ∃ v, c x = some v)
-    (henc_def : ∀ x v, c x = some v → ∃ n, encode_val x v = some n) :
+    (henc_def : ∀ x ∈ formulaVars φ, ∀ v, c x = some v → ∃ n, encode_val x v = some n) :
     ModelDefinedOn (encodeConfig c encode_val) φ := by
   intro x hx
   obtain ⟨v, hv⟩ := hc_def x hx
-  obtain ⟨n, hn⟩ := henc_def x v hv
+  obtain ⟨n, hn⟩ := henc_def x hx v hv
   use n
   simp only [encodeConfig, hv, hn]
 
@@ -1923,66 +2001,82 @@ lemma config_defined_of_evalFormula
               | inl hx₁ => exact ih₁ c b₁ h₁ x hx₁
               | inr hx₂ => exact ih₂ c b₂ h₂ x hx₂
 
+/-- A configuration takes, on every variable of `φ`, a value in that variable's domain. -/
+def ConfigInDomainOn (inDom : VarName -> Val -> Prop) (φ : Formula) (c : Config) : Prop :=
+  ∀ x ∈ formulaVars φ, ∃ v, c x = some v ∧ inDom x v
+
+/-- An SMT model decodes, on every variable of `φ`, to a value in that variable's domain.
+    This is how the domain assertions of the paper's encoding enter the Lean statement:
+    the SMT model is required to satisfy them. -/
+def ModelInDomainOn (inDom : VarName -> Val -> Prop)
+    (decode_val : SMTVar -> SMTVal -> Option Val) (φ : Formula) (m : SMTModel) : Prop :=
+  ∀ x ∈ formulaVars φ, ∃ n v, m x = some n ∧ decode_val x n = some v ∧ inDom x v
+
 /--
-  **Corollary (Satisfiability Preservation)**
+  **Corollary (Satisfiability Preservation)**, relative to a typing context `Γ` and a
+  per-variable domain predicate `inDom`:
 
-  (∃ c ∈ Config: ⟦φ⟧(c) = true) ⟺ SAT(encode(φ))
+  (∃ c ∈ Config(Δ): ⟦φ⟧(c) = true) ⟺ SAT(encode(φ) ∧ domain assertions)
 
-  This establishes that SMT satisfiability corresponds exactly to
-  the existence of a satisfying TVL configuration.
-
-  **Note**: The backward direction requires that satisfying SMT models
-  are defined on all formula variables, which is ensured by the structure
-  of SMT solving (only valid models satisfy the formula).
+  Both sides are restricted to the declared domains. On the TVL side, `c` takes a value
+  in `inDom x` for every variable of φ (`ConfigInDomainOn`). On the SMT side the model
+  must decode into the domain (`ModelInDomainOn`), which stands for the domain
+  assertions of the paper's encoding (section 8.3), not themselves modelled as SMT formulas.
 -/
 theorem satisfiability_preservation
     (φ : Formula) (P : PrecisionFactor) (hP : P > 0)
     (idx : Val -> Option Nat)
-    (idx_bij : ∀ v₁ v₂, idx v₁ = idx v₂ -> idx v₁ ≠ none -> v₁ = v₂)
+    (Γ : Context)
     (decode_val : SMTVar -> SMTVal -> Option Val)
-    (hwf : WellFormedDecode decode_val idx)
+    (hwf : WellFormedDecode Γ decode_val idx)
     (hinv : FormulaNumericInvariant decode_val φ)
+    (hty : FormulaWellTyped Γ φ)
+    (inDom : VarName -> Val -> Prop)
     (encode_val : VarName -> Val -> Option SMTVal)
-    (roundtrip : ∀ x v, (do let n <- encode_val x v; decode_val x n) = some v)
-    (encode_total : ∀ x v, ∃ n, encode_val x v = some n)
+    (roundtrip : DomainRoundtrip inDom decode_val encode_val)
+    (encode_total : ∀ x v, inDom x v → ∃ n, encode_val x v = some n)
     (ψ : SMTFormula)
     (henc : encodeFormula φ P idx = some ψ) :
-    (∃ c : Config, evalFormula φ c = some true) ↔
-    (∃ (m : SMTModel), ModelDefinedOn m φ ∧ evalSMT ψ m = some true) := by
-  -- This corollary follows directly from smt_encoding_soundness.
-  -- The key insight is that the encode/decode functions establish a
-  -- correspondence between Config and SMTModel.
+    (∃ c : Config, ConfigInDomainOn inDom φ c ∧ evalFormula φ c = some true) ↔
+    (∃ (m : SMTModel), ModelDefinedOn m φ ∧ ModelInDomainOn inDom decode_val φ m ∧
+        evalSMT ψ m = some true) := by
   constructor
-  · -- Forward: ∃ c with φ(c) = true → ∃ m with ψ(m) = true ∧ ModelDefinedOn m φ
-    intro ⟨c, hc⟩
-    -- Construct m = encodeConfig c encode_val
-    let m := encodeConfig c encode_val
-    -- Prove model-totality
+  · -- Forward: a domain-respecting c making φ true gives the SMT model encodeConfig c
+    intro ⟨c, hcdom, hc⟩
     have hc_def := config_defined_of_evalFormula φ c true hc
-    have henc_def : ∀ x v, c x = some v → ∃ n, encode_val x v = some n :=
-      fun x v _ => encode_total x v
-    have hmodel : ModelDefinedOn m φ := encodeConfig_model_defined c φ encode_val hc_def henc_def
-    use m, hmodel
-    -- Now apply soundness
-    have sound := smt_encoding_soundness φ P hP idx idx_bij m decode_val hwf hmodel hinv encode_val
-                    roundtrip ψ henc
-    rw [sound]
-    -- Now we need: evalFormula φ (decodeModel m decode_val) = some true
-    -- We have: hc : evalFormula φ c = some true
-    -- Step 1: Show that (decodeModel m decode_val) and c agree on all variables
-    have heq : ∀ x ∈ formulaVars φ, (decodeModel m decode_val) x = c x := fun x _ =>
-      decode_encode_config_agree c decode_val encode_val roundtrip x
-    -- Step 2: Apply evalFormula_ext to show evaluations are equal
-    have hext := evalFormula_ext φ (decodeModel m decode_val) c (fun x hx => heq x hx)
-    -- Step 3: Rewrite and use hc
-    rw [hext, hc]
-  · -- Backward: ∃ m with ModelDefinedOn m φ ∧ ψ(m) = true → ∃ c with φ(c) = true
-    intro ⟨m, hmodel, hm⟩
-    -- Construct c = decodeModel m decode_val
-    use decodeModel m decode_val
-    -- Apply smt_encoding_soundness (with model-totality hypothesis)
-    have sound := smt_encoding_soundness φ P hP idx idx_bij m decode_val hwf hmodel hinv encode_val
-                    roundtrip ψ henc
-    exact sound.mp hm
+    have henc_def : ∀ x ∈ formulaVars φ, ∀ v, c x = some v → ∃ n, encode_val x v = some n := by
+      intro x hx v hv
+      obtain ⟨v', hv', hd⟩ := hcdom x hx
+      rw [hv] at hv'
+      cases hv'
+      exact encode_total x v hd
+    have hmodel : ModelDefinedOn (encodeConfig c encode_val) φ :=
+      encodeConfig_model_defined c φ encode_val hc_def henc_def
+    have hagree : ∀ x ∈ formulaVars φ,
+        (decodeModel (encodeConfig c encode_val) decode_val) x = c x := by
+      intro x hx
+      exact decode_encode_config_agree c decode_val encode_val roundtrip x
+        (fun v hv => by
+          obtain ⟨v', hv', hd⟩ := hcdom x hx
+          rw [hv] at hv'; cases hv'; exact hd)
+    refine ⟨encodeConfig c encode_val, hmodel, ?_, ?_⟩
+    · intro x hx
+      obtain ⟨v, hv, hd⟩ := hcdom x hx
+      obtain ⟨n, hn⟩ := encode_total x v hd
+      refine ⟨n, v, by simp [encodeConfig, hv, hn], ?_, hd⟩
+      have h := roundtrip x v hd
+      simp only [hn] at h
+      exact h
+    · have sound := smt_encoding_soundness φ P hP idx Γ (encodeConfig c encode_val)
+        decode_val hwf hmodel hinv hty ψ henc
+      rw [sound, evalFormula_ext φ _ c hagree, hc]
+  · -- Backward: a domain-respecting SMT model satisfying ψ decodes to a satisfying config
+    intro ⟨m, hmodel, hmdom, hm⟩
+    have sound := smt_encoding_soundness φ P hP idx Γ m decode_val hwf hmodel hinv hty
+      ψ henc
+    refine ⟨decodeModel m decode_val, ?_, sound.mp hm⟩
+    intro x hx
+    obtain ⟨n, v, hn, hd, hv⟩ := hmdom x hx
+    exact ⟨v, by simp [decodeModel, hn, hd], hv⟩
 
 end TVL

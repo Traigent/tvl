@@ -25,15 +25,15 @@ So the project splits its 200 tickets once, by a seeded script: 60 form the `tun
 
 <h2 id="ch6-bundle">An evidence bundle, from a real run</h2>
 
-An <Term id="evidence-bundle">evidence bundle</Term> holds the measurements of one configuration on the evaluation set. For each objective it gives either raw `samples`, one value per ticket, or a summary. A summary gives the average (`mean`), the spread of individual results (`std`, standard deviation), and the number of observations (`n`). A bundle also holds counts for each <Term id="chance-constraint">chance constraint</Term>, a limit on how often something may go wrong, such as a slow reply (its own section comes <XRef to="ch6-chance">later</XRef>): the number of violations and the number of trials. It also names its module and configuration (<Ref to="promotion-evidence" section="“Canonical measurement bundle”">promotion evidence contract</Ref>).
+An <Term id="evidence-bundle">evidence bundle</Term> holds the measurements of one configuration on the evaluation set. For each objective it gives either raw `samples`, one value per ticket, or a summary. A summary gives the average (`mean`), the spread of individual results (`std`, standard deviation), and the number of observations (`n`). A bundle also holds counts for each <Term id="chance-constraint">chance constraint</Term>, a limit on how often something may go wrong, such as a slow reply (its own section comes <XRef to="ch6-chance">later</XRef>): the number of violations and the number of trials. It names its module and configuration, and an `evaluation` block says which evaluation set, snapshot and seed the numbers came from and which configuration was measured (`config_digest`) (<Ref to="promotion-evidence" section="“Canonical measurement bundle”">promotion evidence contract</Ref>). The `evaluation` block is the evaluator's declaration: the gate checks that it names the evaluation the module pins, and cannot check that the numbers were measured that way.
 
 Here is the start of a bundle the project wrote for a candidate, a medium model with two tool calls and retrieval:
 
-<Example file="book/support-bot/bundles/promote/seed-0/candidate.synthetic.measure.yml" title="A real bundle (SYNTHETIC data)" lines="1-8,16" />
+<Example file="book/support-bot/bundles/promote/seed-0/candidate.synthetic.measure.yml" title="A real bundle (SYNTHETIC data)" lines="1-11,19" />
 
 Each of the 140 samples of `resolution_rate` (the listing shows the first line of them) is 1.0 for a resolved ticket and 0.0 otherwise; their mean is the share solved. `paired: true`, the last line shown, says that the incumbent's bundle has samples for the same tickets in the same order. The gate then compares ticket by ticket, a paired test, which cancels the luck both share on each ticket (<Ref to="semantics" section="section 9.4">formal semantics</Ref>). Mark a bundle paired only when that is true.
 
-The validator, `tvl-measure-validate`, checks the configuration, the module name, that every objective has samples or a mean, standard deviation and count, and, on this bundle alone, each band's mean and each chance constraint. "Promotion-ready" means the gate can read the bundle. It is not the decision Promote, which the gate makes later from two bundles. And a pass does not say the numbers are true: the validator cannot see how they were made.
+The validator, `tvl-measure-validate`, checks the configuration, the module name, the `evaluation` block and its `config_digest` against the module and the configuration, that every objective has samples or a mean, standard deviation and count, and, on this bundle alone, each band's mean and each chance constraint. "Promotion-ready" means the gate can read the bundle. It is not the decision Promote, which the gate makes later from two bundles. And a pass does not say the numbers are true: the validator cannot see how they were made.
 
 <h2 id="ch6-confidence">What 95% confidence promises</h2>
 
@@ -75,11 +75,11 @@ When none of these settles it, the verdict is `inconclusive`. Each test asks how
 The <Term id="alpha">significance level</Term> `alpha` = 0.05 is the line for "small enough". Under a test's assumptions, `alpha` limits its long-run false-positive rate: how often, over repeated studies, the test would count evidence against a claim that was in fact true. Here the gate applies t-tests to binary resolution outcomes. Their small-sample error rates are not exact guarantees for this simulator. And `alpha` is not the probability that this candidate is better. The gate picks the kind of t-test from the bundles (paired, or Welch's for unpaired samples and summaries); your part is to mark `paired: true` only when it is true. Here is the end of the gate's `--json` report on `resolution_rate` for the Promote run below; above these lines it records the test type (`paired`), the counts, the means and the difference:
 
 ```json
-        "p_value_noninf": 2.033767789133556e-05,
-        "p_value_super": 0.003509125848550898,
+        "p_value_noninf": 2.0337677891291066e-05,
+        "p_value_super": 0.0035091258485508594,
         "p_value_inferior": 0.9999796623221087,
         "adjusted_p_noninf": null,
-        "adjusted_p_super": 0.003509125848550898,
+        "adjusted_p_super": 0.0035091258485508594,
         "adjusted_p_inferior": 1.0,
         "epsilon": 0.02,
         "verdict": "superior"
@@ -94,11 +94,11 @@ The candidate solved 9.3 points more tickets. The p-values for "not worse" and "
 
 <h2 id="ch6-outcomes">Three decisions, from real runs</h2>
 
-`tvl-ci-gate` takes the module and two bundles, incumbent then candidate. It checks acceptability first, the candidate alone against the bands and chance constraints, and only then compares the two (<Ref to="semantics" section="section 9.7">formal semantics</Ref>). An objective shown to be worse by more than its margin gives Reject. An objective not yet shown to be non-inferior gives NoDecision, when nothing else rejects the candidate. A chance constraint not shown to hold gives Reject.
+`tvl-ci-gate` takes the module, two bundles, incumbent then candidate, and `--config`, the candidate's configuration. Before any statistics it checks that the configuration is valid for the module (domains, structural rules, environment conditions) and that the candidate's bundle says it measured that configuration (`config_digest`), and that both bundles name the evaluation set and snapshot the module pins. A failure is a refusal with a code, not a decision. Then it checks acceptability, the candidate alone against the bands and chance constraints, and only then compares the two (<Ref to="semantics" section="section 9.7">formal semantics</Ref>). An objective shown to be worse by more than its margin gives Reject. An objective not yet shown to be non-inferior gives NoDecision, when nothing else rejects the candidate. A chance constraint not shown to hold gives Reject.
 
 <Mermaid
   alt="A decision flow from top to bottom, in four questions. First: is a chance constraint not shown to hold, or is a band's mean outside its range? Yes leads to Reject. No leads to the second question: is a regression beyond a margin demonstrated on some objective? Yes leads to Reject. No leads to the third question: is every band shown inside its range by TOST? No leads to NoDecision. Yes leads to the last question: not worse on every objective and better on at least one? Yes leads to Promote; no leads to NoDecision."
-  caption="Figure 6.2. The order of the checks, read from the top. Acceptability comes first and looks at the candidate alone; the comparison with the incumbent comes after. An invalid configuration is an error, not a decision."
+  caption="Figure 6.2. The order of the checks, read from the top. Acceptability comes first and looks at the candidate alone; the comparison with the incumbent comes after. An invalid configuration, or a bundle that names another evaluation, is refused before step 1 and is not a decision."
   chart={`%%{init: {"flowchart": {"rankSpacing": 20, "nodeSpacing": 40, "padding": 6}, "themeVariables": {"fontSize": "17px"}}}%%
 flowchart TB
   A["1. A chance constraint not shown to hold,<br/>or a band mean outside its range?"] -->|no| B["2. A regression beyond<br/>a margin demonstrated?"]
@@ -122,7 +122,7 @@ python book/support-bot/run_scenario.py promote --seed 0
 The last lines it prints, the gate's part:
 
 ```text
-$ tvl-ci-gate spec/examples/book/ch05/support-bot.tvl.yml book/support-bot/out/promote/seed-0/incumbent.synthetic.measure.yml book/support-bot/out/promote/seed-0/candidate.synthetic.measure.yml --json
+$ tvl-ci-gate spec/examples/book/ch05/support-bot.tvl.yml book/support-bot/out/promote/seed-0/incumbent.synthetic.measure.yml book/support-bot/out/promote/seed-0/candidate.synthetic.measure.yml --config book/support-bot/configs/promote-candidate.yml --json
   exit 0  decision=Promote
   reason: All non-inferiority tests pass; superior on: resolution_rate, cost_per_ticket_usd
   resolution_rate      incumbent=0.5786 candidate=0.6714 delta=+0.0929 (margin 0.02, n=140) -> superior
@@ -231,7 +231,7 @@ The chance constraint's `confidence` is separate from `alpha`. This chapter has 
 
 <h2 id="ch6-limits">What a Promote does not prove</h2>
 
-A Promote says that these bundles pass these tests, under the tests' assumptions. A claim about your agent also depends on what the gate cannot see: whether the tests suit the data, how the data was produced, how the candidate was selected, whether the evaluator is reliable, and whether the evidence was collected independently of that selection (<Ref to="semantics" section="section 9.8">formal semantics</Ref>). Two counterexamples:
+A Promote says that these bundles pass these tests, under the tests' assumptions, and that they name the evaluation the module pins. The gate cannot verify that the numbers are true: the `evaluation` block is the evaluator's declaration. A claim about your agent also depends on what the gate cannot see: whether the numbers were measured as declared, whether the tests suit the data, how the data was produced, how the candidate was selected, whether the evaluator is reliable, and whether the evidence was collected independently of that selection (<Ref to="semantics" section="section 9.8">formal semantics</Ref>). Two counterexamples:
 
 **A bad evaluator.** Suppose your evaluator marks a ticket resolved whenever the reply links to a help article. Candidates with retrieval add links, so they "resolve" more tickets. The bundles are well formed and the gate answers Promote, correctly for those numbers, which measure links, not solved tickets. The same holds for a latency timer that starts after the tool calls. In this book's project the simulator is both bot and judge: "resolved" means what `bot.py` says.
 
@@ -248,11 +248,12 @@ To run the gate yourself, without the script, on the committed Promote bundles:
 ```bash
 tvl-ci-gate spec/examples/book/ch05/support-bot.tvl.yml \
   book/support-bot/bundles/promote/seed-0/incumbent.synthetic.measure.yml \
-  book/support-bot/bundles/promote/seed-0/candidate.synthetic.measure.yml
+  book/support-bot/bundles/promote/seed-0/candidate.synthetic.measure.yml \
+  --config book/support-bot/configs/promote-candidate.yml
 echo "exit $?"
 ```
 
-In this text mode it prints `Decision: Promote`, then, for this module, an empty `Reason:` line (the reason is in the evidence summary it prints next, as `decision_reason`), and the exit status is 0. In CI, use `--json` and read `decision` and `evidence.summary.decision_reason`.
+In this text mode it prints `Decision: Promote`, a `Reason:` line and the evidence summary, and the exit status is 0. In CI, use `--json` and read `decision` and `evidence.summary.decision_reason`.
 
 <TryIt>
 
@@ -285,7 +286,7 @@ Promotion-ready: yes
 <KeyTakeaways>
   <ul>
     <li>Tune on one split, judge on another: here 60 tuning and 140 evaluation tickets.</li>
-    <li>A bundle holds samples (or mean, std, n) per objective and violation and trial counts per chance constraint. Validation checks shape, not truth.</li>
+    <li>A bundle holds samples (or mean, std, n) per objective, violation and trial counts per chance constraint, and an `evaluation` block that names the evaluation it was measured on. Validation checks shape and that the block names the pinned evaluation, not that the numbers are true.</li>
     <li>95% confidence is coverage over repeated studies. Zero violations pass only with enough trials: 59 for a 5% limit.</li>
     <li>A p-value says how unusual the results would be if a claim held. It is not the probability of the claim.</li>
     <li>Acceptability first, then "not worse on all, better on one". Only Promote exits 0. A chance constraint not shown to hold is a Reject.</li>

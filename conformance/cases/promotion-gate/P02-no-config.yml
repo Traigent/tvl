@@ -1,0 +1,11 @@
+case_format: tvl-gate-case/1
+id: P02
+description: 'no --config: usage error'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+command:
+  drop:
+  - config
+expected:
+  exit_code: 2
+  usage_error: true

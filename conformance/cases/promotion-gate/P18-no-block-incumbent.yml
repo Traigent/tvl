@@ -1,0 +1,22 @@
+case_format: tvl-gate-case/1
+id: P18
+description: the incumbent has no evaluation block
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  incumbent.bundle.yml:
+    evaluation: null
+expected:
+  exit_code: 2
+  code: evidence_mismatch
+  absent:
+  - decision
+  issues:
+  - code: evidence_mismatch
+    path: incumbent.evaluation.dataset
+  - code: evidence_mismatch
+    path: incumbent.evaluation.seed
+  - code: evidence_mismatch
+    path: incumbent.evaluation.digest
+  - code: evidence_mismatch
+    path: incumbent.evaluation.snapshot_id

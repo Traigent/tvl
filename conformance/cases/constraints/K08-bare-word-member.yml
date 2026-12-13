@@ -1,0 +1,15 @@
+id: K08
+description: "model = large with large a member of the domain is accepted and equals model = 'large'"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: model, type: "enum[str]", domain: [small, large]}
+structural:
+  - "model = large"
+variant_structural:
+  - "model = 'large'"
+expect:
+  structural: {exit: 0, status: passed}
+  validate: {error_codes: []}
+  configs:
+    - {assignments: {model: large}, ok: true}
+    - {assignments: {model: small}, ok: false, codes: [constraint_failed]}

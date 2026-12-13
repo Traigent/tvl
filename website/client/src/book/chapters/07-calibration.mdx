@@ -71,8 +71,8 @@ tvl-check-structural spec/examples/book/ch07/support-bot.tvl.yml
 One possible output is shown below; the witness values may differ. Both `outside_proved_subset` lines are info diagnostics (the Lean proofs do not cover cvars and policies); the exit status is 0.
 
 ```text
-[outside_proved_subset] cvars: Module uses cvars (RFC 0001 calibrated variables), which is outside the machine-proved (Lean) subset. Proved guarantees (type soundness, SMT encoding soundness) do not cover this construct. See proofs/PROOF_SUMMARY.md.
-[outside_proved_subset] policies: Module uses policies (RFC 0001), which is outside the machine-proved (Lean) subset. Proved guarantees (type soundness, SMT encoding soundness) do not cover this construct. See proofs/PROOF_SUMMARY.md.
+[outside_proved_subset] cvars: Module uses cvars (RFC 0001 calibrated variables), which the Lean proofs do not model. Their results cover only the constructs they model, and say nothing about this one. See proofs/PROOF_SUMMARY.md.
+[outside_proved_subset] policies: Module uses policies (RFC 0001), which the Lean proofs do not model. Their results cover only the constructs they model, and say nothing about this one. See proofs/PROOF_SUMMARY.md.
 Structural constraints satisfiable.
   max_tool_calls: 4
   model: medium
@@ -144,7 +144,8 @@ Today's tools cannot validate certificates: an evidence bundle has no field for 
 ```bash
 tvl-ci-gate spec/examples/book/ch07/support-bot.tvl.yml \
   book/support-bot/bundles/slo-pass/seed-0/incumbent.synthetic.measure.yml \
-  book/support-bot/bundles/slo-pass/seed-0/candidate.synthetic.measure.yml
+  book/support-bot/bundles/slo-pass/seed-0/candidate.synthetic.measure.yml \
+  --config book/support-bot/configs/promote-candidate.yml
 ```
 
 It prints `"error": "Measurement bundles are not promotion-ready."`, lists this issue for each bundle, and exits with status 2, with no decision at all. It does not fall back to judging the objectives, on which the candidate is superior. The gate refuses under every strict-mode trigger it can see in the module, not only an explicit request: a module with a chance constraint and a calibrated value is refused even when its promotion policy does not ask for calibration. Two limits: a chance constraint in a module with nothing to calibrate, such as version 5, still gets a decision; and a certified-selection target belongs to the operational profile, which the gate does not receive. Your runtime must still check the certificates.

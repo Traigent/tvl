@@ -1,0 +1,21 @@
+case_format: tvl-gate-case/1
+id: P09
+description: 'a module that no setting satisfies: the base candidate fails the second clause, and no solver
+  runs'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    constraints:
+      structural:
+      - expr: model = large => retries <= 2
+      - expr: retries > 4 and retries < 2
+expected:
+  exit_code: 2
+  code: invalid_configuration
+  absent:
+  - decision
+  issues:
+  - code: constraint_failed
+    constraint_index: 1
+  no_solver_call: true

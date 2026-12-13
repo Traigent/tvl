@@ -29,7 +29,7 @@ The repository also contains a `uv.lock` file. If you use [uv](https://docs.astr
 
 For website changes, also install [Node.js](https://nodejs.org/en/download) 22 and [pnpm](https://pnpm.io/installation) 10, matching CI. For VS Code extension changes, install Node.js 22, which includes npm.
 
-The command-line tools are installed with the package: `tvl-parse`, `tvl-lint`, `tvl-validate`, `tvl-config-validate`, `tvl-measure-validate`, `tvl-ci-gate`, `tvl-check-structural`, `tvl-check-operational`, `tvl-compose`, `tvl-compile-runtime` and `tvl-microsim-bridge`. Return codes: `0` on success (for `tvl-ci-gate`, a `Promote` decision); `5` when `tvl-config-validate` fails; `2` for every other validation, lint, structural UNSAT (no allowed configuration satisfies the structural constraints), operational, composition, compilation or gate failure.
+The command-line tools are installed with the package: `tvl-parse`, `tvl-lint`, `tvl-validate`, `tvl-config-validate`, `tvl-measure-validate`, `tvl-ci-gate`, `tvl-check-structural`, `tvl-check-operational`, `tvl-compose`, `tvl-compile-runtime` and `tvl-microsim-bridge`. Return codes: `0` on success (for `tvl-ci-gate`, a `Promote` decision); `5` when `tvl-config-validate` fails; `2` for every other validation, lint, structural UNSAT (no allowed configuration satisfies the structural constraints), operational, composition, compilation or gate failure. `tvl-compile-runtime` does not report an internal error (a bug in the toolchain, not a problem with the input) as one of these codes: it exits 1 with a Python traceback, and such a failure should be reported as a bug.
 
 ## Running the checks
 
@@ -37,14 +37,14 @@ Run what is relevant to your change before opening a pull request. CI runs the P
 
 | Area | Command |
 |------|---------|
-| Python tests (CI) | `pytest -q tests` |
+| Python tests (CI) | `pytest -q -n auto --dist worksteal tests` |
 | Conformance suite | `pytest -q tests/test_conformance_suite.py` |
 | Runtime conformance fixture integrity (TVL 1.3 to 1.5 cases) | `python conformance/tools/check_runtime_cases.py` |
 | Lean proofs (CI) | `cd proofs && lake build` (needs the Lean toolchain from [elan](https://github.com/leanprover/elan); CI also rejects `sorry`, `admit` and `axiom` in `proofs/`) |
 | Website (CI) | `cd website && pnpm install --frozen-lockfile && pnpm run test && pnpm run build` |
 | VS Code extension (CI) | `cd vscode-tvl && npm ci --ignore-scripts && TVL_REQUIRE_CLI=1 npm test` (requires the repository-root `.venv` setup above) |
 
-The conformance suite is also part of `pytest -q tests`; the second row runs it alone.
+The conformance suite is also part of `pytest -q -n auto --dist worksteal tests`; the second row runs it alone.
 
 When you add or change an example, run the tools on it:
 

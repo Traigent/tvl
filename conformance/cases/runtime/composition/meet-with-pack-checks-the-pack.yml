@@ -1,0 +1,126 @@
+case_format: tvl-runtime-case/1
+family: composition
+description: 'a meet given a pack is checked against the pack: a monitor of the floor''s
+  key that is looser than the floor refuses the command, whatever its name'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#25
+base:
+  tvl_version: '1.3'
+  pack:
+    module: acme.floors_f
+  requirements:
+  - name: f_rate
+    kind: rate_bound
+    unit: trace
+    violation:
+      pattern: absence
+      a:
+        event: error
+    max_rate: 0.05
+  monitors:
+  - name: f_m
+    requirement: f_rate
+    phase: runtime
+    applies_to: tenant_floor
+    evidence:
+      source: customer_side
+      deployment_environment: production
+    window:
+      tumbling_hours: 6
+      grace_minutes: 30
+    decision:
+      method: clopper_pearson_rational_v2
+      confidence: 0.95
+      false_alarm_budget: 0.05
+      horizon_days: 30
+      max_unresolved_fraction: 0.05
+      min_samples: 200
+    episode:
+      closure_windows: 2
+      closure_max_age_hours: 24
+overlay:
+  tvl:
+    module: conformance.runtime
+  tvl_version: '1.3'
+  environment:
+    snapshot_id: '2026-10-16T00:00:00Z'
+  evaluation_set:
+    dataset: test://runtime
+  tvars:
+  - name: model
+    type: enum[str]
+    domain:
+    - small
+    - large
+  objectives:
+  - name: quality
+    direction: maximize
+  promotion_policy:
+    dominance: epsilon_pareto
+    alpha: 0.05
+    min_effect:
+      quality: 0.02
+  requirements: []
+  monitors: []
+input:
+  kind: toolchain
+  entrypoint: tvl-compose
+  reader: v1_3
+  arguments:
+  - --pack
+  - --meet
+  meet:
+    tvl:
+      module: conformance.runtime
+    tvl_version: '1.3'
+    environment:
+      snapshot_id: '2026-10-16T00:00:00Z'
+    evaluation_set:
+      dataset: test://runtime
+    tvars:
+    - name: model
+      type: enum[str]
+      domain:
+      - small
+      - large
+    objectives:
+    - name: quality
+      direction: maximize
+    promotion_policy:
+      dominance: epsilon_pareto
+      alpha: 0.05
+      min_effect:
+        quality: 0.02
+    requirements:
+    - name: mod_rate
+      kind: rate_bound
+      unit: trace
+      violation:
+        pattern: absence
+        a:
+          event: error
+      max_rate: 0.1
+    monitors:
+    - name: mod_m
+      requirement: mod_rate
+      phase: runtime
+      applies_to: agent
+      evidence:
+        source: customer_side
+        deployment_environment: production
+      window:
+        tumbling_hours: 6
+        grace_minutes: 30
+      decision:
+        method: clopper_pearson_rational_v2
+        confidence: 0.95
+        false_alarm_budget: 0.05
+        horizon_days: 30
+        max_unresolved_fraction: 0.05
+        min_samples: 200
+      episode:
+        closure_windows: 2
+        closure_max_age_hours: 24
+expected:
+  exit_code: 2
+  error: requirement_weaker_than_floor

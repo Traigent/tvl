@@ -1,0 +1,20 @@
+case_format: tvl-gate-case/1
+id: P05
+description: a value outside its domain
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.config.yml:
+    assignments:
+      retries: 9
+  candidate.bundle.yml:
+    evaluation:
+      config_digest: 769e82f6c216935c6adbd9a36ea956a60c4d050db8c6d204755281a60a7138ee
+expected:
+  exit_code: 2
+  code: invalid_configuration
+  absent:
+  - decision
+  issues:
+  - code: domain_violation
+    path: retries

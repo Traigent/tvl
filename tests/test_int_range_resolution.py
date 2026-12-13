@@ -34,7 +34,7 @@ def test_int_range_without_resolution_is_unchanged():
 def test_structural_sees_only_grid_points(monkeypatch, solver):
     if solver == "fallback":
         monkeypatch.setattr(structural_sat, "cp_model", None)
-    assert check_structural(_module(["x == 1"])).ok is False
+    assert check_structural(_module(["x = 1"])).ok is False
     assert check_structural(_module(["x > 2", "x < 4"])).ok is False
     sat = check_structural(_module(["x > 0", "x < 4"]))
     assert sat.ok and sat.assignment == {"x": 2}
@@ -49,17 +49,17 @@ def test_satisfiability_encoder_handles_off_grid_thresholds():
 
     sat = solve("x < 3")
     assert sat["ok"] and sat["assignment"]["x"] in (0, 2)
-    assert solve("x == 3")["ok"] is False
+    assert solve("x = 3")["ok"] is False
     assert solve("x != 3")["ok"] is True
     assert solve("x > 3")["assignment"] == {"x": 4}
-    assert solve("x == 2")["assignment"] == {"x": 2}
+    assert solve("x = 2")["assignment"] == {"x": 2}
 
 
 def test_satisfiability_encoder_uses_the_exact_literal():
     from tvl.constraints import check_structural_satisfiable, compile_constraints
 
     module = {
-        "tvars": [{"name": "x", "type": "int", "domain": {"range": [0, 2]}}],
+        "tvars": [{"name": "x", "type": "float", "domain": {"range": [0, 2], "resolution": 1}}],
         "constraints": {
             "structural": [{"expr": "0 <= x <= 0.999999999999999999"}, {"expr": "x = 1"}]
         },

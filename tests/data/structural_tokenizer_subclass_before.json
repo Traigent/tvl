@@ -24,7 +24,7 @@
     },
     {
       "name": "whitespace",
-      "text": " \t\u2003",
+      "text": " \t ",
       "behavior": {},
       "expected": {
         "result": {
@@ -56,7 +56,7 @@
     },
     {
       "name": "paired_operators",
-      "text": "=> <= >= == !=",
+      "text": "=> <= >= !=",
       "behavior": {},
       "expected": {
         "result": {
@@ -72,10 +72,6 @@
             [
               "GE",
               ">="
-            ],
-            [
-              "EQ",
-              "=="
             ],
             [
               "NE",
@@ -180,41 +176,9 @@
             null
           ],
           [
-            "getitem",
-            11
-          ],
-          [
-            "getitem",
-            12
-          ],
-          [
-            "startswith",
-            "=>",
-            12,
-            null
-          ],
-          [
-            "startswith",
-            "<=",
-            12,
-            null
-          ],
-          [
-            "startswith",
-            ">=",
-            12,
-            null
-          ],
-          [
-            "startswith",
-            "==",
-            12,
-            null
-          ],
-          [
             "startswith",
             "!=",
-            12,
+            9,
             null
           ]
         ]
@@ -864,7 +828,7 @@
     },
     {
       "name": "signed_decimal",
-      "text": "-0.25 +3 2.",
+      "text": "-0.25 3 2.5",
       "behavior": {},
       "expected": {
         "result": {
@@ -875,11 +839,11 @@
             ],
             [
               "NUMBER",
-              "+3"
+              "3"
             ],
             [
               "NUMBER",
-              "2."
+              "2.5"
             ],
             [
               "EOF",
@@ -931,7 +895,19 @@
           ],
           [
             "getitem",
+            0
+          ],
+          [
+            "getitem",
             1
+          ],
+          [
+            "getitem",
+            1
+          ],
+          [
+            "getitem",
+            2
           ],
           [
             "getitem",
@@ -943,7 +919,23 @@
           ],
           [
             "getitem",
+            3
+          ],
+          [
+            "getitem",
             4
+          ],
+          [
+            "getitem",
+            5
+          ],
+          [
+            "getitem",
+            5
+          ],
+          [
+            "getitem",
+            5
           ],
           [
             "getitem",
@@ -998,7 +990,44 @@
           ],
           [
             "getitem",
+            6
+          ],
+          [
+            "getitem",
+            6
+          ],
+          [
+            "getitem",
+            6
+          ],
+          [
+            "getitem",
             7
+          ],
+          [
+            "getitem",
+            7
+          ],
+          [
+            "getitem",
+            7
+          ],
+          [
+            "getitem",
+            7
+          ],
+          [
+            "getitem",
+            7
+          ],
+          [
+            "getitem",
+            [
+              "slice",
+              6,
+              7,
+              null
+            ]
           ],
           [
             "getitem",
@@ -1009,13 +1038,42 @@
             8
           ],
           [
+            "startswith",
+            "=>",
+            8,
+            null
+          ],
+          [
+            "startswith",
+            "<=",
+            8,
+            null
+          ],
+          [
+            "startswith",
+            ">=",
+            8,
+            null
+          ],
+          [
+            "startswith",
+            "==",
+            8,
+            null
+          ],
+          [
+            "startswith",
+            "!=",
+            8,
+            null
+          ],
+          [
             "getitem",
-            [
-              "slice",
-              6,
-              8,
-              null
-            ]
+            8
+          ],
+          [
+            "getitem",
+            8
           ],
           [
             "getitem",
@@ -1026,34 +1084,12 @@
             9
           ],
           [
-            "startswith",
-            "=>",
-            9,
-            null
+            "getitem",
+            9
           ],
           [
-            "startswith",
-            "<=",
-            9,
-            null
-          ],
-          [
-            "startswith",
-            ">=",
-            9,
-            null
-          ],
-          [
-            "startswith",
-            "==",
-            9,
-            null
-          ],
-          [
-            "startswith",
-            "!=",
-            9,
-            null
+            "getitem",
+            10
           ],
           [
             "getitem",
@@ -1063,7 +1099,7 @@
             "getitem",
             [
               "slice",
-              9,
+              8,
               11,
               null
             ]
@@ -1073,7 +1109,7 @@
     },
     {
       "name": "keyword_bareword",
-      "text": "AND true gpt-4o a.b",
+      "text": "and true gpt-4o a.b",
       "behavior": {},
       "expected": {
         "result": {

@@ -1404,6 +1404,14 @@ in the order below:
   `sampling` (mode and rate); `decision.method`, `decision.model`, `threshold_factor`; `single_producer`; and `limits`
   (both fields). A change is an incompatible replacement (`runtime_incompatible_replacement`).
 - **Immutable schedule:** window length, grace, horizon and false-alarm budget (`evaluation_schedule_mismatch`).
+- **`min_samples` on a floor-matched monitor** is not tightened: it must equal the floor's value after defaults, also in
+  later overlays, later packs and a meet that has a pack, or a floor of a given pack, on either side, and omitting it inherits
+  the floor's value. Otherwise the error is
+  `floor_min_samples_mismatch`, naming the field and both declarations (RFC 0015 §2.5). `max_unresolved_fraction` on a
+  floor-matched monitor is fixed in the same way (`floor_max_unresolved_fraction_mismatch`). The tightening order of §9.2 for
+  `min_samples` applies to monitors that no floor matches, and a meet of two plain contracts keeps the larger value.
+  A floor is enforced against the packs given to the command: a module file carries no floor record, so the last step
+  before compile or the gate must be given the packs (RFC 0015 §2.5).
 - **Numbers may only tighten**, in the orders of §9.2 (`runtime_overlay_weakens`).
 - **`--no-validate` does not apply.** That flag disables only the legacy narrowing check; the runtime checks of this
   section always run.
@@ -1501,6 +1509,13 @@ unreachable meet is an error, never a weakened result (`composition/individually
 The binding of a pack to a tenant's modules is supplied to the tools (`tvl-compose --pack`, `tvl-compile-runtime
 --pack`) and, in production, by the authorized activation of a digest-bound pack; the language has no import
 construct, and parsing a pack activates nothing.
+
+**Several packs (RFC 0015 §2.8).** Packs compose in command-line order, each against the result so far, which is the
+candidate for the next pack. Floor-only monitors (step 5) stay in that accumulated result between packs; only the final
+output filters them, in the same way in `tvl-compose` and `tvl-compile-runtime`. The order can change the answer: with
+pack `a` (`max_rate` 5%) first and pack `b` (10%) second, the accumulated 5% monitor is tighter than the 10% floor and
+composes; with `b` first and `a` second, the accumulated 10% monitor is weaker than the 5% floor and fails with
+`requirement_weaker_than_floor`. The error names the field and both declarations. Put the stricter pack first.
 
 ### 9.5 Checks after composition
 
@@ -1983,7 +1998,7 @@ mechanised.
 |---|---|---|---|
 | `conservative_extension` | 12.1 | a 1.2 module means the same under 1.3 | `conservative_extension`, `no_promotion_monitors` (`Runtime/Extension.lean`): BY-CONSTRUCTION |
 | `structural_projection` | 12.2 | runtime blocks leave the TVAR context, configuration space and SAT encoding unchanged | `structural_projection` (`Runtime/Extension.lean`): BY-CONSTRUCTION; it covers the stored legacy fields, while the exclusion of runtime names from Γ and from generated variables is not modelled |
-| `promotion_refinement`, `join_promote_iff`, `join_empty` | 12.3 | the gate join promotes iff the legacy gate promotes and every promotion monitor is MET; any Reject dominates; no monitors = the legacy gate | `promotion_refinement` (`Runtime/Extension.lean`): SUBSTANTIVE; `join_promote_iff` (`Gate.lean`): SUBSTANTIVE; `join_empty` (`Gate.lean`): BY-CONSTRUCTION |
+| `promotion_refinement`, `join_promote_iff`, `join_empty` | 12.3 | the gate join promotes iff the legacy gate promotes and every promotion monitor is MET; any Reject dominates; no monitors = the legacy gate | `promotion_refinement` (`Runtime/Extension.lean`): SUBSTANTIVE; `join_promote_iff` (`Gate.lean`): SUBSTANTIVE; `join_empty` (`Gate.lean`): BY-CONSTRUCTION; "any Reject dominates" is `reject_dominates` (`Runtime/Extension.lean`): BY-CONSTRUCTION, true because the join is defined that way |
 | `tail_mono_p` | 12.4 | exact binomial tails are monotone in p and in the count | `tail_mono_p`, `upper_mono_count`, `lower_mono_count`, `upper_mono_parameter`, `lower_antitone_parameter` (`Runtime/BinomialGeneric.lean`): SUBSTANTIVE |
 | exact upper-tail test level | 12.5 | under a good window (count dominated by Bin(N, θ)), P[k ≥ 1 ∧ P_θ(≥ k) < α] ≤ α | **paper result**, not mechanised. Mechanised ingredients: `upper_mono_count` (`Runtime/BinomialGeneric.lean`) and `binomial_good_window` (`Runtime/BinomialLaw.lean`), both SUBSTANTIVE; the good-window hypothesis is the definition `GoodWindow` |
 | exact lower-tail test level | 12.6 | under a bad window, P[k < N ∧ P_θ(≤ k) ≤ 1 − c] ≤ 1 − c | **paper result**, not mechanised. Mechanised ingredients: `bad_lower_bound`, `lower_mono_count` (`Runtime/BinomialGeneric.lean`) and `binomial_bad_window` (`Runtime/BinomialLaw.lean`), all SUBSTANTIVE |

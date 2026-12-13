@@ -22,7 +22,7 @@ binding (`x in D`, resolved from an optimizer snapshot), guarded constraints
   - `given`-policy snapshot-preservation envelope
   - template argument typing (including nested/compositional templates)
   - argument completeness checks against required parameters
-  - progress-style results via `Except EvalError`
+  - every evaluation gives `ok` or `error` (`core_progress_except`: a statement about the `Except EvalError` result type, not a deadlock-freedom or termination result)
 - Intentionally abstracted:
   - optimizer learning internals
   - host runtime effects inside opaque function bodies

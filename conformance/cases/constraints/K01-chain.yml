@@ -1,0 +1,30 @@
+id: K01
+description: "a = true => b = true => c = true over three boolean variables is accepted and equals the right-nested form on all 8 assignments"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: a, type: bool, domain: [true, false]}
+  - {name: b, type: bool, domain: [true, false]}
+  - {name: c, type: bool, domain: [true, false]}
+structural:
+  - "a = true => b = true => c = true"
+expect:
+  structural: {exit: 0, status: passed}
+  validate: {error_codes: []}
+  configs:
+    - assignments: {a: false, b: false, c: false}
+      ok: true
+    - assignments: {a: false, b: false, c: true}
+      ok: true
+    - assignments: {a: false, b: true, c: false}
+      ok: true
+    - assignments: {a: false, b: true, c: true}
+      ok: true
+    - assignments: {a: true, b: false, c: false}
+      ok: true
+    - assignments: {a: true, b: false, c: true}
+      ok: true
+    - assignments: {a: true, b: true, c: false}
+      ok: false
+      codes: [constraint_failed]
+    - assignments: {a: true, b: true, c: true}
+      ok: true

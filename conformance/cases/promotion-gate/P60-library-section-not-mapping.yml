@@ -1,0 +1,17 @@
+case_format: tvl-gate-case/1
+id: P60
+description: 'library: an evidence section that is not a mapping is refused'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+kind: library
+calls:
+- changes:
+    candidate.bundle.yml:
+      objective_values: []
+  issue_code: malformed_evidence_section
+- changes:
+    incumbent.bundle.yml:
+      chance_outcomes: 0
+  issue_code: malformed_evidence_section
+expected:
+  raises: SchemaError

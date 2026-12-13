@@ -6,14 +6,15 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Dict, List, Optional
 
-# Exact-arithmetic bounds for numeric LITERALS read from source text. Every binary64 value
-# (normal or subnormal) is written with at most 17 significant digits and a decimal exponent
-# in [-324, 308], so these bounds reject nothing a float can mean, and keep every exact
-# rational the checker builds from literals small. Without them ``Fraction("1e-99999999")``
-# alone computes 10**99999999 (a hang), and a ~5000-digit witness overflows Python's
-# int->str conversion limit.
-MAX_LITERAL_DIGITS = 400
-MAX_LITERAL_EXPONENT = 400
+# Exact-arithmetic bounds for numeric LITERALS read from source text (RFC 0015 section 2.7): at
+# most 40 significant digits (the digits of the mantissa after leading zeros; trailing zeros
+# count) and a decimal exponent with absolute value at most 308. The same bounds apply wherever
+# a number is read exactly (constraints, domains, derived constraints), so every exact rational
+# the checker builds from literals stays small. Without them ``Fraction("1e-99999999")`` alone
+# computes 10**99999999 (a hang), and a ~5000-digit witness overflows Python's int->str
+# conversion limit.
+MAX_LITERAL_DIGITS = 40
+MAX_LITERAL_EXPONENT = 308
 # Largest numerator/denominator (in decimal digits) ``exact_to_str`` will print.
 MAX_EXACT_STR_DIGITS = 2000
 
@@ -27,27 +28,65 @@ class ExactLiteralLimitError(ValueError):
 class InvalidDomainError(ValueError):
     """A TVAR domain is malformed (e.g. a scalar range whose lower bound exceeds its upper bound)."""
 
+    def __init__(self, message: str, code: str = "invalid_domain") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class ExactFormatLimitError(ValueError):
     """An exact rational is too large to print within ``MAX_EXACT_STR_DIGITS`` digits."""
 
 
+def _exponent_value(exp: Optional[str]) -> int:
+    """The integer of an exponent's text; leading zeros carry no value, so a long run of them is free.
+
+    ``int()`` alone would refuse more than 4300 digits, whatever their value (the interpreter's
+    conversion limit), although ``1e`` followed by 5000 zeros is a valid spelling of ``1``.
+    """
+    if exp is None:
+        return 0
+    text = exp.replace("_", "")
+    sign = -1 if text.startswith("-") else 1
+    magnitude = text.lstrip("+-").lstrip("0")
+    return sign * int(magnitude) if magnitude else 0
+
+
 def literal_limit_violation(text: str) -> Optional[str]:
     """Why the decimal literal ``text`` exceeds the exact bounds, or None when it is within them.
 
-    Pure text inspection: never builds the rational, so it is O(len(text)).
+    The limits (RFC 0015 section 2.7): at most 40 significant digits, and the exponent of the
+    normalised value (``d.ddd x 10^e``) at most 308 in absolute value. Zero must be written as
+    zero: a literal whose digits are all zero has at most 40 digits. Pure text inspection: never
+    builds the rational, so it is O(len(text)).
     """
     match = _DECIMAL_LITERAL_RE.fullmatch(text)
     if match is None:
         return None
-    whole, frac, exp = match.group(1) or "", match.group(2) or "", match.group(3)
-    digits = len(whole.replace("_", "")) + len(frac.replace("_", ""))
-    if digits > MAX_LITERAL_DIGITS:
-        return f"numeric literal has {digits} digits (limit {MAX_LITERAL_DIGITS})"
+    whole = (match.group(1) or "").replace("_", "")
+    frac = (match.group(2) or "").replace("_", "")
+    exp = match.group(3)
+    exp_value = 0
     if exp is not None:
         exp_digits = exp.replace("_", "").lstrip("+-").lstrip("0")
-        if len(exp_digits) > 6 or (exp_digits and int(exp_digits) > MAX_LITERAL_EXPONENT):
-            return f"numeric literal exponent exceeds +-{MAX_LITERAL_EXPONENT}"
+        if len(exp_digits) > 6:  # far past the limit; the digits are never converted
+            return f"numeric literal exponent exceeds +-{MAX_LITERAL_EXPONENT} (the limit is on the exponent of the normalised value)"
+        exp_value = _exponent_value(exp)
+    digits = (whole + frac).lstrip("0")
+    if not digits:
+        if len(whole + frac) > MAX_LITERAL_DIGITS:
+            return f"numeric zero has {len(whole + frac)} digits (limit {MAX_LITERAL_DIGITS}); write zero as 0"
+        return None if abs(exp_value) <= MAX_LITERAL_EXPONENT else (
+            f"numeric literal exponent exceeds +-{MAX_LITERAL_EXPONENT} (the limit is on the exponent of the normalised value)"
+        )
+    if len(digits) > MAX_LITERAL_DIGITS:
+        return f"numeric literal has {len(digits)} significant digits (limit {MAX_LITERAL_DIGITS})"
+    whole_sig = whole.lstrip("0")
+    if whole_sig:
+        normalised = len(whole_sig) - 1 + exp_value
+    else:
+        normalised = exp_value - (len(frac) - len(frac.lstrip("0")) + 1)
+    if abs(normalised) > MAX_LITERAL_EXPONENT:
+        return f"numeric literal exponent exceeds +-{MAX_LITERAL_EXPONENT} (the limit is on the exponent of the normalised value)"
     return None
 
 
@@ -55,11 +94,22 @@ def bounded_fraction(text: str) -> Fraction:
     """``Fraction(text)`` for a decimal or ratio literal, refusing literals beyond the bounds.
 
     Raises :class:`ExactLiteralLimitError` (a ``ValueError``) instead of materialising a huge
-    power of ten; other malformed text raises ``ValueError`` as ``Fraction`` does.
+    power of ten; other malformed text raises ``ValueError`` as ``Fraction`` does. The result
+    is exact: a literal is never approximated.
     """
     reason = literal_limit_violation(text)
     if reason is not None:
         raise ExactLiteralLimitError(f"{reason}: {text[:40]!r}")
+    match = _DECIMAL_LITERAL_RE.fullmatch(text)
+    if match is not None and (match.group(1) or match.group(2)):
+        # Leading zeros are dropped before the integer conversion (they carry no value), so the
+        # interpreter's digit limit for int conversion never applies to a literal within bounds.
+        sign = -1 if text.strip().startswith("-") else 1
+        whole = (match.group(1) or "").replace("_", "").lstrip("0") or "0"
+        frac = (match.group(2) or "").replace("_", "")
+        exp = _exponent_value(match.group(3))
+        digits = int((whole + frac).lstrip("0") or "0")
+        return sign * Fraction(digits) * Fraction(10) ** (exp - len(frac))
     return Fraction(text)
 
 
@@ -183,9 +233,10 @@ def _positive_step(resolution: Any) -> Optional[Fraction]:
 class Domain:
     path: str
     kind: str  # enum, int, float, bool
+    # enum: the members. bool: the declared values, or None for both ``false`` and ``true``.
     values: Optional[List[Any]] = None
-    minimum: Optional[float] = None
-    maximum: Optional[float] = None
+    minimum: Optional[Fraction] = None
+    maximum: Optional[Fraction] = None
     precision: int = 1000  # float scaling (1 precision unit = 1/precision)
     # Definition 3.6 grid for floats: value = origin + i * step, 0 <= i <= floor((max - origin) / step).
     # When unset (None) the legacy grid is used: origin 0, step 1/precision.
@@ -205,6 +256,13 @@ class Domain:
     # one: ``int``/``float``/``str``/``bool`` for ``int``, ``float`` and ``enum[τ]``. None for
     # tuples, callables and legacy dict-form declarations.
     elem_type: Optional[str] = None
+
+    @property
+    def bool_values(self) -> tuple:
+        """The values of a bool domain, ``False`` before ``True``: exactly those declared."""
+        if self.values is None:
+            return (False, True)
+        return tuple(v for v in (False, True) if v in self.values)
 
     @property
     def gridded(self) -> bool:
@@ -268,27 +326,35 @@ class Domain:
         if self.kind == "enum":
             if self.values is None:
                 raise ValueError(f"{self.path}: enum domain is missing values")
-            if value not in self.values:
-                raise ValueError(
-                    f"{self.path}: value {value!r} not in enum {self.values}"
-                )
-            return self.values.index(value)
+            key = value_key(value)
+            for index, member in enumerate(self.values):
+                if value_key(member) == key:
+                    return index
+            raise ValueError(
+                f"{self.path}: value {value!r} not in enum {self.values}"
+            )
 
         if self.kind == "int":
-            if not isinstance(value, int):
+            # Membership is by exact value and type family, not by Python class: 1.0 is the
+            # integer 1 (a number is typed by its value, semantics section 4.3); 1.5, a bool, a
+            # string and a non-finite float are not integers.
+            if not is_plain_number(value) or (isinstance(value, float) and not math.isfinite(value)):
+                raise ValueError(f"{self.path}: expected int, got {value!r}")
+            exact = _exact(value)
+            if exact.denominator != 1:
                 raise ValueError(f"{self.path}: expected int, got {value!r}")
             if self.step is not None:
-                idx = self.grid_index(value)
+                idx = self.grid_index(exact)
                 if idx.denominator != 1:
                     raise ValueError(
                         f"{self.path}: value {value!r} is not on the resolution grid "
                         f"(origin={self.grid_origin}, resolution={self.grid_step})"
                     )
                 return int(idx)
-            return value
+            return value if isinstance(value, int) else int(exact)
 
         if self.kind == "float":
-            if not isinstance(value, (int, float, Fraction)):
+            if not is_plain_number(value):
                 raise ValueError(f"{self.path}: expected float, got {value!r}")
             if self.step is None and self.origin is None and not isinstance(value, Fraction):
                 # Legacy configuration-membership check (origin 0, step 1/precision), kept
@@ -308,7 +374,7 @@ class Domain:
             if idx.denominator != 1:
                 raise ValueError(
                     f"{self.path}: value {value!r} is not on the precision grid "
-                    f"(precision={self.precision}, resolution={float(self.grid_step)})"
+                    f"(precision={self.precision}, resolution={exact_to_str(self.grid_step)})"
                 )
             return int(idx)
 
@@ -340,16 +406,22 @@ class Domain:
         return raw
 
     def contains(self, value: Any) -> bool:
+        """True iff ``value`` is exactly a member of the domain.
+
+        A bool is not a number and a number is not a bool, at the top level and inside a
+        tuple; a YAML list is the tuple with the same components.
+        """
+        if self.kind == "bool":
+            return isinstance(value, bool) and value in self.bool_values
+        if self.kind == "enum":
+            key = value_key(value)
+            return any(value_key(member) == key for member in (self.values or []))
+        if isinstance(value, bool):
+            return False
         try:
             encoded = self.encode(value)
         except ValueError:
             return False
-
-        if self.kind == "enum":
-            return True
-
-        if self.kind == "bool":
-            return encoded in (0, 1)
 
         lower = self.index_lower()
         upper = self.index_upper()
@@ -363,7 +435,7 @@ class Domain:
 
         return True
 
-    def _encode_bound_lower(self, value: float | int | None) -> Optional[int]:
+    def _encode_bound_lower(self, value: Fraction | int | None) -> Optional[int]:
         if value is None:
             return None
         if self.gridded:
@@ -371,7 +443,7 @@ class Domain:
             return int(math.ceil(self.grid_index(value)))
         return int(value)
 
-    def _encode_bound_upper(self, value: float | int | None) -> Optional[int]:
+    def _encode_bound_upper(self, value: Fraction | int | None) -> Optional[int]:
         if value is None:
             return None
         if self.gridded:
@@ -401,12 +473,49 @@ def _exact(value: Any) -> Fraction:
     return Fraction(repr(float(value)))
 
 
-def _encode_bool(domain: Domain, value: Any) -> int:
-    if isinstance(value, bool):
-        return 1 if value else 0
-    if isinstance(value, int) and value in (0, 1):
+def is_plain_number(value: Any) -> bool:
+    """A number (int, float or Fraction) that is not a bool: ``True`` is not the number 1."""
+    return isinstance(value, (int, float, Fraction)) and not isinstance(value, bool)
+
+
+def numeric_key(value: Any) -> Any:
+    """Comparison key of a number: its exact rational when finite, else the float itself.
+
+    ``Fraction`` compares exactly against +-inf and is never equal to NaN, so mixing the
+    two keeps IEEE semantics for non-finite values and exact semantics for the rest.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
         return value
-    raise ValueError(f"{domain.path}: expected bool, got {value!r}")
+    return _exact(value)
+
+
+def value_key(value: Any) -> Any:
+    """Hashable identity used for equality of values, by every checker and encoder.
+
+    Numbers compare as exact rationals (never binary64), a bool equals only a bool (``True``
+    is not the number 1, also inside a tuple), and a tuple or list compares component-wise
+    by the same rule, so the YAML list ``[1, 3]`` and the tuple ``(1, 3)`` are one value.
+    """
+    if isinstance(value, bool):
+        return ("b", value)
+    if is_plain_number(value):
+        return ("n", numeric_key(value))
+    if isinstance(value, (tuple, list)):
+        return ("t", tuple(value_key(v) for v in value))
+    if isinstance(value, str):
+        return ("s", value)
+    try:
+        hash(value)
+    except TypeError:
+        return ("r", repr(value))
+    return ("o", value)
+
+
+def _encode_bool(domain: Domain, value: Any) -> int:
+    """Index of a bool in its domain (0 = false, 1 = true); a number is not a bool."""
+    if isinstance(value, bool) and value in domain.bool_values:
+        return 1 if value else 0
+    raise ValueError(f"{domain.path}: expected one of {list(domain.bool_values)}, got {value!r}")
 
 
 def extract_domains(tvars: Dict[str, Any]) -> Dict[str, Domain]:
@@ -429,6 +538,8 @@ def extract_domains(tvars: Dict[str, Any]) -> Dict[str, Domain]:
                 raise ValueError(
                     f"tvars[{idx}]: missing or non-string 'name' field (got {type(name).__name__ if name is not None else 'None'})"
                 )
+            if name in domains:
+                raise InvalidDomainError(f"duplicate TVAR name {name!r}", code="duplicate_tvar")
             domain_spec = decl.get("domain")
             domains[name] = _domain_from_decl(name, dtype, domain_spec)
         return domains
@@ -458,6 +569,9 @@ def _walk_legacy(
 ) -> None:
     path = f"{prefix}.{name}" if prefix else name
     if isinstance(node, dict) and "type" in node:
+        if path in domains:
+            # Two declarations that flatten to one path: the later would silently replace the earlier.
+            raise InvalidDomainError(f"duplicate TVAR name {path!r}", code="duplicate_tvar")
         kind = node["type"].lower()
         if kind == "enum":
             values = list(node.get("values", []))
@@ -505,8 +619,8 @@ def _product_limit_error(name: str, size: int) -> ValueError:
 def _reject_reversed_range(
     name: str,
     range_vals: list,
-    minimum: float,
-    maximum: float,
+    minimum: Fraction,
+    maximum: Fraction,
     exact_minimum: Optional[Fraction],
     exact_maximum: Optional[Fraction],
 ) -> None:
@@ -543,8 +657,7 @@ def _range_grid(comp: dict) -> Optional[tuple]:
     if step is not None or is_float_range:
         lo, hi = exact_number_or_none(lo_raw), exact_number_or_none(hi_raw)
         if lo is None or hi is None:
-            # Non-numeric / non-finite endpoints: keep the legacy float() conversion error.
-            lo, hi = _exact(float(lo_raw)), _exact(float(hi_raw))
+            raise InvalidDomainError("a tuple component range has endpoints that are not finite numbers")
         # Semantics §2.4: float-range resolution is optional, default 0.001.
         step = step if step is not None else Fraction(1, 1000)
         n_steps = math.floor((hi - lo) / step)
@@ -681,8 +794,76 @@ def _declared_elem_type(dtype: str) -> Optional[str]:
     return None
 
 
+def _declared_bool_values(name: str, spec: Any) -> Optional[List[bool]]:
+    """The values a ``bool`` declaration lists (``None``: no list, so ``false`` and ``true``).
+
+    A boolean domain denotes exactly its declared values (formal semantics section 2.3): the
+    domain ``[true]`` does not accept ``false``.
+    """
+    if spec is None:
+        return None
+    listed = spec.get("set") if isinstance(spec, dict) and "set" in spec else spec
+    if not isinstance(listed, (list, tuple)):
+        return None
+    if not all(isinstance(v, bool) for v in listed):
+        raise InvalidDomainError(f"{name}: a bool domain may list only true and false")
+    values = [v for v in (False, True) if v in listed]
+    if not values:
+        raise InvalidDomainError(f"{name}: domain is empty (it lists no value)", code="empty_domain")
+    return values
+
+
+def enum_member_matches(value: Any, element_type: str) -> bool:
+    """True when ``value`` is a member of the element type of ``enum[element_type]`` (a bool is no number)."""
+    if element_type == "str":
+        return isinstance(value, str)
+    if isinstance(value, bool):
+        return False
+    if element_type == "int":
+        return isinstance(value, int)
+    return isinstance(value, (int, float))
+
+
+def numeric_domain_member_ok(value: Any, kind: str) -> bool:
+    """True when ``value`` may be listed in the domain of an ``int`` or ``float`` TVAR.
+
+    Nothing is coerced (a string ``'3'`` or a fractional number is no ``int``): a number is typed by its
+    value, so an integral value has the types int and float and a fractional one only float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if kind == "int":
+        return not isinstance(value, float) or (math.isfinite(value) and value.is_integer())
+    try:
+        float(value)  # an integer beyond the float range is no float
+    except OverflowError:
+        return False
+    return True
+
+
+def _check_member_types(name: str, dtype: str, domain: Domain) -> None:
+    """Every listed member has the declared type; the linter's rule, checked where the domain is read so that
+    the solver and the configuration checker refuse what the linter refuses."""
+    if domain.kind != "enum" or domain.unresolved:
+        return
+    text = (dtype or "").strip().lower()
+    if text in {"int", "float"}:
+        if not all(numeric_domain_member_ok(value, text) for value in domain.values or []):
+            raise InvalidDomainError(f"{name}: a domain value is not a valid {text}", code="invalid_numeric_domain")
+    elif (match := re.match(r"^enum\[\s*(str|int|float)\s*\]\Z", text)) is not None:
+        element = match.group(1)
+        if not all(enum_member_matches(value, element) for value in domain.values or []):
+            raise InvalidDomainError(f"{name}: a domain value is not of the type {element}", code="invalid_enum_domain")
+
+
 def _domain_from_decl(name: str, dtype: str, spec: Any) -> Domain:
+    text = (dtype or "").strip().lower()
+    if text in {"int", "float"} and isinstance(spec, (list, tuple)) and not all(
+        numeric_domain_member_ok(value, text) for value in spec
+    ):
+        # A list that holds a non-number is a malformed set, never an unbounded domain.
+        raise InvalidDomainError(f"{name}: a domain value is not a valid {text}", code="invalid_numeric_domain")
     domain = _build_domain_from_decl(name, dtype, spec)
+    _check_member_types(name, dtype, domain)
     domain.elem_type = _declared_elem_type(dtype)
     return domain
 
@@ -690,7 +871,7 @@ def _domain_from_decl(name: str, dtype: str, spec: Any) -> Domain:
 def _build_domain_from_decl(name: str, dtype: str, spec: Any) -> Domain:
     kind = _normalize_dtype(dtype)
     if kind == "bool":
-        return Domain(path=name, kind="bool")
+        return Domain(path=name, kind="bool", values=_declared_bool_values(name, spec))
 
     if kind == "enum":
         values: List[Any]
@@ -713,12 +894,12 @@ def _build_domain_from_decl(name: str, dtype: str, spec: Any) -> Domain:
         if all(isinstance(v, (int, float)) for v in values):
             values = sorted(values)
         if not values:
-            raise ValueError(f"{name}: enum domain requires values")
+            raise InvalidDomainError(f"{name}: domain is empty (it lists no value)", code="empty_domain")
         return Domain(path=name, kind="enum", values=values, unresolved=unresolved)
 
     if kind in {"int", "float"}:
-        minimum: Optional[float] = None
-        maximum: Optional[float] = None
+        minimum: Optional[Fraction] = None
+        maximum: Optional[Fraction] = None
         exact_minimum: Optional[Fraction] = None
         exact_maximum: Optional[Fraction] = None
         precision: int = 1000 if kind == "float" else 1
@@ -734,12 +915,13 @@ def _build_domain_from_decl(name: str, dtype: str, spec: Any) -> Domain:
             if "range" in spec:
                 range_vals = spec.get("range", [])
                 if isinstance(range_vals, list) and len(range_vals) == 2:
-                    minimum = float(range_vals[0])
-                    maximum = float(range_vals[1])
-                    # The grid is bounded by the EXACT endpoints (source lexeme), never by
-                    # their binary64 roundings above.
+                    # The grid is bounded by the EXACT endpoints (source lexeme); there is no
+                    # binary64 form of an endpoint anywhere in the domain.
                     exact_minimum = exact_number_or_none(range_vals[0])
                     exact_maximum = exact_number_or_none(range_vals[1])
+                    if exact_minimum is None or exact_maximum is None:
+                        raise InvalidDomainError(f"{name}: range endpoints must be finite numbers")
+                    minimum, maximum = exact_minimum, exact_maximum
                     _reject_reversed_range(name, range_vals, minimum, maximum, exact_minimum, exact_maximum)
                 if kind == "int":
                     # Definition 3.6 / §2.4: a range with resolution r > 0 is {a + i*r}. An integer
@@ -769,7 +951,7 @@ def _build_domain_from_decl(name: str, dtype: str, spec: Any) -> Domain:
             elif "set" in spec:
                 values = list(spec.get("set", []))
                 if not values:
-                    raise ValueError(f"{name}: set domain must list values")
+                    raise InvalidDomainError(f"{name}: domain is empty (it lists no value)", code="empty_domain")
                 return Domain(path=name, kind="enum", values=values)
             elif "registry" in spec:
                 # Registry-backed domains are treated as opaque enums until resolved externally.
@@ -794,15 +976,37 @@ def _normalize_dtype(dtype: str) -> str:
     return dtype
 
 
+class DuplicateAssignmentError(ValueError):
+    """Two assignments of one mapping flatten to the same variable path (``a.b: 1`` beside ``a: {b: 2}``).
+
+    The order of the keys would decide which value counts, so the mapping is refused. ``code`` is
+    ``duplicate_assignment_path``; ``path`` is the variable path, which is a name, never a value."""
+
+    code = "duplicate_assignment_path"
+
+    def __init__(self, path: str) -> None:
+        super().__init__("Two assignments name the same variable path.")
+        self.path = path
+
+
 def flatten_assignments(data: Dict[str, Any], prefix: str = "") -> Dict[str, Any]:
+    """The mapping with nested keys joined by ``.``: ``{a: {b: 1}}`` and ``{"a.b": 1}`` are both ``{"a.b": 1}``.
+
+    Raises ``DuplicateAssignmentError`` when two entries flatten to one path, whatever their order."""
     flat: Dict[str, Any] = {}
+    _flatten_into(flat, data, prefix)
+    return flat
+
+
+def _flatten_into(flat: Dict[str, Any], data: Dict[str, Any], prefix: str) -> None:
     for key, value in (data or {}).items():
-        path = f"{prefix}.{key}" if prefix else key
+        path = f"{prefix}.{key}" if prefix else str(key)
         if isinstance(value, dict) and not _is_leaf_dict(value):
-            flat.update(flatten_assignments(value, path))
+            _flatten_into(flat, value, path)
+        elif path in flat:
+            raise DuplicateAssignmentError(path)
         else:
             flat[path] = value
-    return flat
 
 
 def _is_leaf_dict(node: Dict[str, Any]) -> bool:

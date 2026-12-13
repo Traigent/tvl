@@ -7,9 +7,10 @@ from tvl.loader import is_pack_document
 
 from tvl_tools.cli_utils import (
     add_common_args,
+    add_version_arg,
     get_format,
     handle_error,
-    load_yaml_safely,
+    load_tvl_yaml,
     print_output,
 )
 
@@ -21,12 +22,13 @@ def text_renderer(data: dict[str, Any]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Parse TVL YAML and print AST as JSON")
+    add_version_arg(parser)
     parser.add_argument("file", type=Path, help="Path to TVL YAML file")
     add_common_args(parser)
     args = parser.parse_args()
 
     try:
-        ast = load_yaml_safely(args.file)
+        ast = load_tvl_yaml(args.file)
         if not isinstance(ast, dict):
             raise TypeError("TVL module must be a mapping at the top level")
         output: dict[str, Any] = {

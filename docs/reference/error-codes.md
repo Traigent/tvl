@@ -1,8 +1,8 @@
 # TVL Error Code Catalog
 
-This document catalogs the diagnostic codes of the module and pack linter (`tvl.lints`, run by `tvl-lint`, `tvl-validate`, `tvl-compose --validate`, `tvl-ci-gate` and `tvl-compile-runtime`), the operational checker, the composition and compilation tools, and the gate readiness codes listed below. Each entry gives the severity, an explanation and remediation guidance. Not yet listed: the codes of `tvl-config-validate` and the configuration constraint evaluator (`tvl.constraints`, `tvl.configuration`), and most measurement-bundle and gate-evidence codes (`tvl.measurement`, `tvl-ci-gate`).
+This document catalogs the diagnostic codes of the module and pack linter (`tvl.lints`, run by `tvl-lint`, `tvl-validate`, `tvl-compose --validate`, `tvl-ci-gate` and `tvl-compile-runtime`), the operational checker, the composition and compilation tools, and the gate readiness codes listed below. Each entry gives the severity, an explanation and remediation guidance. Also listed: the codes of the configuration constraint parser and checker (`tvl.constraints`, `tvl.configuration`, `tvl-config-validate`). Not yet listed: most measurement-bundle and gate-evidence codes (`tvl.measurement`, `tvl-ci-gate`).
 
-A pack (`tvl_pack`) is a separate document, introduced in TVL 1.3 and declaring `tvl_version` 1.3, 1.4 or 1.5, that carries organisation floors (requirements, monitors and optional responses) that modules can only tighten; see the [runtime guide](../guides/requirements-monitors-responses.md#9-organisation-floors-with-packs).
+A pack (`tvl_pack`) is a separate document, introduced in TVL 1.3 and declaring `tvl_version` 1.3, 1.4, 1.5, 1.6, 1.7, 1.8 or 1.9, that carries organisation floors (requirements, monitors and optional responses) that modules can only tighten (except `min_samples`, which must equal the floor's: `floor_min_samples_mismatch`); see the [runtime guide](../guides/requirements-monitors-responses.md#9-organisation-floors-with-packs).
 
 ## Error Severity Levels
 
@@ -45,6 +45,12 @@ A TVAR (tuned variable) is one entry of the `tvars` array: a choice the module l
 ---
 
 ## Domain Errors
+
+### `invalid_domain`
+- **Severity**: error
+- **Description**: A declared domain cannot be read, for a reason that has no code of its own: a `bool` domain lists a value other than `true` and `false`, or a range endpoint is not a finite number. `tvl-check-structural` and `tvl-config-validate` print it; `tvl-lint` reports the same file with its own domain code or as a schema error.
+- **Example**: `{ name: x, type: bool, domain: [true, 1] }`
+- **Remediation**: List only values of the declared type, and give ranges finite endpoints.
 
 ### `empty_domain`
 - **Severity**: error
@@ -129,50 +135,34 @@ A TVAR (tuned variable) is one entry of the `tvars` array: a choice the module l
 
 ### `constraint_type_mismatch`
 - **Severity**: error
-- **Description**: Constraint compares incompatible types.
-- **Example**: `expr: "use_examples = 42"` when `use_examples` is boolean
+- **Reported by**: `tvl-validate`, `tvl-check-structural` (undecided, exit 2) and `tvl-config-validate`: one code, one check (`tvl.constraint_typing`, the typing rules of [formal semantics §4.6](../../formalization/tvl-formal-semantics.md#46-scalar-atom-typing-rules)).
+- **Description**: An atom is ill typed: a literal that is not of the variable's element type (`m = 1` with `m` an `enum[str]`; `n = 1.5` or `0.5 <= n <= 2` with `n` an `int`; a boolean for a number or the other way round), a tuple of the wrong length or component types, an ordering or an interval over a non-numeric variable, an equality between variables of different element types, or an interval whose lower bound is above its upper bound. A number is typed by its value: `2.0` is an integer.
+- **Example**: `expr: "use_cot = 1"` where `use_cot` is `bool`.
 - **Remediation**: Match the literal type to the TVAR's declared type.
-
-### `constraint_operator_type_mismatch`
-- **Severity**: error
-- **Description**: Operator is invalid for the TVAR's type.
-- **Example**: `expr: "agent >= 'mini'"` (comparison on enum)
-- **Remediation**: Use equality for enums; comparisons only for numeric types.
 
 ### `invalid_structural_expression`
 - **Severity**: error
 - **Description**: Structural constraint expression cannot be parsed.
-- **Example**: `expr: "x ==="` (malformed syntax)
+- **Example**: `expr: "x ==="` (malformed syntax); `expr: "n == 1"` (`==` is not an operator; write `=`); `expr: "f = True"` (write `true`); a number with more than 40 significant digits or an exponent above 308. The same code is given by `tvl-check-structural` and `tvl-config-validate`, in the JSON `code` field and in the text message.
 - **Remediation**: Fix the expression syntax; see the structural formula grammar in [`tvl.ebnf`](../../spec/grammar/tvl.ebnf).
+
+### `ambiguous_bare_word`
+- **Severity**: error
+- **Description**: An unquoted word in a constraint is both a declared TVAR and a value of the TVAR on the left of the comparison, so it could mean either.
+- **Example**: `expr: "mode = other"` where `other` is a TVAR and also a value of `mode`.
+- **Remediation**: Quote the word for the string value (`mode = "other"`) or rename the TVAR.
+
+### `unknown_bare_word`
+- **Severity**: error
+- **Description**: An unquoted word in a constraint is neither a declared TVAR nor a value of the TVAR on the left of the comparison.
+- **Example**: `expr: "mode = fats"` (a typo for `fast`).
+- **Remediation**: Fix the spelling, or quote the word if it is a string outside the domain.
 
 ### `invalid_constraint_expression`
 - **Severity**: error
 - **Description**: Constraint expression is not a string.
 - **Example**: `expr: 123` (should be string)
 - **Remediation**: Wrap expression in quotes.
-
-### `non_linear_structural`
-- **Severity**: error
-- **Description**: Structural constraint contains non-linear operators.
-- **Example**: `expr: "x * y = 10"` (multiplication not allowed)
-- **Remediation**: Remove `*`, `/`, `^` operators. Structural constraints have no arithmetic: write them with equality, comparison with a number, interval and `in` membership atoms, combined with `and`, `or`, `not` and `=>`.
-
-### `unsupported_structural_literal`
-- **Severity**: error
-- **Description**: A parsed literal could not be analysed. This is an internal fallback: the parser itself converts supported formulas, including nested `and`/`or`/`not`, to disjunctive normal form (DNF, an `or` of `and`-clauses), and a formula that does not parse is reported as `invalid_structural_expression`.
-- **Example**: No well-formed input is known to reach it.
-- **Remediation**: Rewrite the literal as one of the supported atom forms (equality, comparison, interval, membership); if the formula looks valid, report it as a toolchain bug.
-
-### `invalid_interval`
-- **Severity**: error
-- **Description**: An interval bound token does not convert to a number. This is a defensive check: an interval must start with a number token, so a quoted or other non-numeric bound such as `"'a' <= x <= 'b'"` is reported as `invalid_structural_expression` instead.
-- **Remediation**: Use numeric bounds for intervals.
-
-### `unsupported_strict_interval`
-- **Severity**: error
-- **Description**: Strict lower bound (`<` before the TVAR) used in an interval for an integer TVAR. A strict upper bound does not trigger this code.
-- **Example**: `expr: "1 < int_var <= 5"`
-- **Remediation**: Use non-strict bounds for integer TVARs: write `"2 <= int_var <= 5"`, which admits the same integers.
 
 ### `float_equality`
 - **Severity**: warning
@@ -224,13 +214,6 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 - **Description**: The witness has a value whose exact text would need more than 2000 digits in its numerator or denominator, so it cannot be reported exactly.
 - **Example**: a float grid whose origin or step has very many digits
 - **Remediation**: Use literals with fewer digits or smaller exponents.
-
-### `structural_ill_typed_atom`
-- **Severity**: error
-- **Reported by**: `tvl-check-structural`
-- **Description**: An atom has no well-defined truth value under the typing rules T-Eq, T-Neq, T-Cmp and T-TVarEq ([formal semantics §4.6](../../formalization/tvl-formal-semantics.md#46-scalar-atom-typing-rules)), so the checker does not decide the module. Cases: the identifier is not a declared TVAR; an unsupported operator; ordering (`<`, `<=`, `>`, `>=`) two TVARs; comparing TVARs of different element classes (numeric, `bool`, non-numeric enum); ordering a non-numeric operand; comparing a numeric TVAR with a non-numeric literal; comparing a `bool` TVAR with a non-bool literal. `tvl-validate` reports most of these first as `undeclared_tvar` or `constraint_type_mismatch`. The element-class check is coarser than T-TVarEq, which requires equal element types: the checker treats `int` and `float` as one numeric class, so `int_var = float_var` is decided here rather than reported (`tvl-validate` rejects it as `constraint_type_mismatch`), and it accepts any two enum-domain TVARs here, leaving tuple arity to the lint's `constraint_type_mismatch`.
-- **Example**: `expr: "use_cot = 1"` where `use_cot` is `bool` (a bool never equals the number 1). The message is `atom 'use_cot == 1' in 'use_cot = 1' compares a bool TVAR with a non-bool literal (T-Eq/T-Neq).`
-- **Remediation**: Fix the atom: declare the TVAR, or compare it with a literal of its own type (`use_cot = true`).
 
 ### `structural_non_finite_domain`
 - **Severity**: error
@@ -297,6 +280,106 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 
 ---
 
+### `slo_violation`
+- **Severity**: error
+- **Description**: `tvl-measure-validate`: the measured mean of an objective is on the wrong side of its `slo` threshold.
+- **Example**: An objective with `direction: minimize` and a threshold of 0.5, and a bundle whose mean is 0.7
+- **Remediation**: None for the file. The measured configuration misses the threshold.
+
+### `band_violation`
+- **Severity**: error
+- **Description**: `tvl-measure-validate`: the measured mean of a banded objective is outside the band.
+- **Example**: A band `target: [0, 1]` and a bundle whose mean is 1.5
+- **Remediation**: None for the file. The measured configuration is outside the band.
+
+### `chance_violation`
+- **Severity**: error
+- **Reported by**: `tvl-measure-validate`
+- **Description**: The one-sided upper confidence bound on a chance constraint's violation rate is above its threshold.
+- **Example**: `tvl-measure-validate spec/examples/rag-support-bot.tvl.yml spec/configurations/rag-support-bot.config.yml <bundle>` where the bundle gives `chance_outcomes.latency_slo: {violations: 40, trials: 200}` prints `chance_violation: ci_upper (0.2522) > threshold (0.05)`.
+- **Remediation**: None for the file. The measured configuration violates the constraint more often than allowed.
+
+### `missing_measurement`
+- **Severity**: error
+- **Reported by**: `tvl-measure-validate`
+- **Description**: The bundle has no outcome for a declared chance constraint, or no measurement for an objective.
+- **Example**: the same command with `chance_outcomes.latency_slo` removed from the bundle prints `missing_measurement: Chance outcome missing`; with `objective_values.quality` removed it prints `missing_measurement: Measurement missing` for `quality`.
+- **Remediation**: Add the missing entry to the bundle.
+
+### `missing_chance_counts`
+- **Severity**: error
+- **Reported by**: `tvl-measure-validate`, `tvl-ci-gate` (promotion readiness)
+- **Description**: A declared chance constraint has no usable `violations` and `trials` in `chance_outcomes`, so the bundle is not promotion-ready and the gate decides nothing.
+- **Example**: the same command with `chance_outcomes.latency_slo` removed prints `missing_chance_counts: Promotion gate requires chance_outcomes.latency_slo to provide 'violations' and 'trials'.` and `Promotion-ready: no`.
+- **Remediation**: Give `violations` and `trials` for every declared chance constraint.
+
+### `missing_statistical_evidence`
+- **Severity**: error
+- **Reported by**: `tvl-measure-validate`, `tvl-ci-gate` (promotion readiness)
+- **Description**: A module objective has no entry in `objective_values` with `samples` or a complete `mean`/`std`/`n` (exactly one form), so the bundle is not promotion-ready.
+- **Example**: the same command with `objective_values.quality` removed prints `missing_statistical_evidence: Promotion gate requires objective_values.quality to provide samples or mean/std/n (exactly one form).`
+- **Remediation**: Give `samples`, or `mean`, `std` and `n`, for every objective.
+
+### `missing_statistical_runtime`
+- **Severity**: error
+- **Reported by**: `tvl-measure-validate`
+- **Description**: The module declares chance constraints and the Python package `scipy` is not installed, so the violation counts cannot be evaluated.
+- **Example**: running the command above in an environment where `import scipy` fails prints `missing_statistical_runtime: scipy is required to evaluate chance constraints from violation counts.`
+- **Remediation**: Install the runtime dependencies of `tvl-spec` (they include `scipy`).
+
+## Configuration Check Errors
+
+`tvl-config-validate` and `tvl-ci-gate` read a configuration file (`assignments`) against a module. The constraint parser and the configuration checker report the codes below. Each is severity `error`.
+
+### `missing_assignment`
+- **Severity**: error
+- **Reported by**: `tvl-config-validate`
+- **Description**: The configuration has no value for a TVAR the module declares.
+- **Example**: a module with `model` and `retries`, and a configuration whose `assignments` holds only `model`
+- **Remediation**: Add an assignment for every declared TVAR.
+
+### `unknown_assignment`
+- **Severity**: error
+- **Reported by**: `tvl-config-validate`
+- **Description**: The configuration assigns a name that is not a TVAR of the module.
+- **Example**: `assignments: { model: small, retries: 3, extra: 1 }` against a module without `extra`
+- **Remediation**: Remove the assignment, or declare the TVAR in the module; check the spelling.
+
+### `domain_violation`
+- **Severity**: error
+- **Reported by**: `tvl-config-validate`
+- **Description**: An assigned value is outside the declared domain of its TVAR.
+- **Example**: `retries: 9` against `domain: { range: [0, 5] }`
+- **Remediation**: Assign a value inside the domain, or widen the domain in the module.
+
+### `module_mismatch`
+- **Severity**: error
+- **Reported by**: `tvl-config-validate`, `tvl-measure-validate`, `tvl-ci-gate` (as an issue of `invalid_configuration`)
+- **Description**: The configuration has no `module_id`, or its `module_id` is not the module's.
+- **Example**: `module_id: other.module` in a configuration checked against `spec/examples/rag-support-bot.tvl.yml` (module id `corp.support.rag_bot`) prints `module_mismatch: The configuration declares a module_id that differs from the module.`
+- **Remediation**: Set `module_id` in the configuration to the module's id.
+
+### `constraint_failed`
+- **Severity**: error
+- **Reported by**: `tvl-config-validate`
+- **Description**: The configuration is well formed and every assignment is inside its domain, but a structural constraint of the module does not hold for it. The entry carries `constraint_index` and `raw`, the constraint as written.
+- **Example**: `when: model = small` with `then: max_tool_calls <= 3`, against a configuration with `model: small` and `max_tool_calls: 4`
+- **Remediation**: Change the assignments so the constraint holds, or change the constraint in the module.
+
+A constraint whose text cannot be read (an empty formula, an undeclared name, an unknown bare word, `==`, `True`) is not a configuration error: `tvl-config-validate` reports it with the code the structural parser gives it, for example [`undeclared_tvar`](#undeclared_tvar), [`invalid_structural_expression`](#invalid_structural_expression) or [`unknown_bare_word`](#unknown_bare_word). `tvl-check-structural`, `tvl-lint` and `tvl-config-validate` share that one parser.
+
+---
+
+## Environment Errors
+
+### `invalid_snapshot_id`
+- **Severity**: error
+- **Description**: `environment.snapshot_id` is not an RFC 3339 timestamp. The language reference requires one (a date, a time and a zone, for example `2026-12-01T00:00:00Z`; a numeric offset and fractional seconds are accepted).
+- **Example**: `snapshot_id: "yesterday"`
+- **Remediation**: Write the time the environment snapshot was taken as an RFC 3339 timestamp.
+
+---
+
 ## Operational Check Errors
 
 `tvl-check-operational` reports these codes when it evaluates derived constraints against `environment.context` and checks exploration budgets. Each makes the check fail (exit 2). A budget error stops the check before derived constraints are evaluated.
@@ -309,7 +392,7 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 
 ### `invalid_budget_max_spend`
 - **Severity**: error
-- **Description**: `exploration.budgets.max_spend_usd` is negative.
+- **Description**: `exploration.budgets.max_spend_usd` is negative, NaN or an infinity. The linter (`tvl-validate`, `tvl-lint`) reports it too, because the schema's `minimum: 0` does not reject NaN.
 - **Example**: `budgets: { max_spend_usd: -1 }`
 - **Remediation**: Set `max_spend_usd` to 0 or a positive number; 0 means no paid spending is allowed.
 
@@ -321,8 +404,8 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 
 ### `unsupported_derived_expression`
 - **Severity**: error
-- **Description**: A derived constraint is not of the form `LinExpr OP Number`, where `LinExpr` is a sum or difference of terms such as `env.context.a` or `2 * env.context.b` (and plain numbers), and OP is `<=`, `>=`, `<`, `>` or `=`.
-- **Example**: `require: "env.context.a"`
+- **Description**: A derived constraint is not of the form `LinExpr OP Number`, where `LinExpr` is a sum or difference of terms such as `env.context.a` or `2 * env.context.b` (and plain numbers), and OP is `<=`, `>=`, `<`, `>` or `=`. An integer literal too large for a float (for example `10**400` written in the constraint) is reported here, as a coefficient or as the bound. An infinite coefficient (for example `1e400` in `env.context.a * 1e400 <= 5`) is reported here too; the message names the constraint, not a symbol. The same integer as an `env.context` value is `non_numeric_derived_symbol` instead.
+- **Example**: `require: "env.context.a"`, or `require: "env.context.a * 1e400 <= 5"`
 - **Remediation**: Write the constraint as a linear expression over `env.context.*` symbols compared with a number.
 
 ### `unknown_derived_symbol`
@@ -333,8 +416,8 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 
 ### `non_numeric_derived_symbol`
 - **Severity**: error
-- **Description**: An `env.context` symbol used in a derived constraint does not have a numeric value.
-- **Example**: `environment.context.region: eu` with `require: "env.context.region <= 1"`
+- **Description**: An `env.context` symbol used in a derived constraint does not have a finite numeric value. A boolean, a non-numeric string, NaN or an infinity (including the strings `"nan"` and `"inf"`) is rejected, and so is a weighted sum that overflows; such a value would otherwise satisfy or fail inequalities silently. An integer too large for a float given as an `env.context` value is reported here; the same integer written as a literal in a `require` is `unsupported_derived_expression`.
+- **Example**: `environment.context.region: eu` with `require: "env.context.region <= 1"`; `environment.context.latency_ms: .nan` with `require: "env.context.latency_ms <= 250"`
 - **Remediation**: Give the symbol a numeric value, or remove it from the constraint.
 
 ### `derived_constraint_violation`
@@ -348,15 +431,15 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 ## Objective Errors
 
 ### `legacy_objective_epsilon`
-- **Severity**: warning
-- **Description**: Objective uses deprecated `epsilon` field. Epsilon is the per-objective comparison tolerance (formal semantics §9.3); it now lives in `promotion_policy.min_effect`.
+- **Severity**: error
+- **Description**: Objective declares the removed `epsilon` field. Epsilon is the per-objective comparison tolerance (formal semantics §9.3); it now lives in `promotion_policy.min_effect`. The schema does not accept the key either, so `tvl-lint` and `tvl-validate` both refuse the module.
 - **Example**: `{ name: quality, metric_ref: metrics.quality.v1, direction: maximize, epsilon: 0.01 }`
 - **Remediation**: Move epsilon to `promotion_policy.min_effect.quality`.
 
 ### `invalid_band_target`
 - **Severity**: error
 - **Description**: Banded objective target has invalid format. A banded objective declares an acceptable range instead of a direction: `target: [low, high]`, or `{ center, tol }`, where `tol` is the tolerance radius around `center` and must be greater than 0.
-- **Example**: `band: { target: [1, "high"] }`
+- **Example**: `band: { target: [1, "high"] }`, or a bound that is NaN, an infinity (`[100, .nan]`), or an integer beyond the float range
 - **Remediation**: Use `target: [low, high]` with numeric values or `{ center: num, tol: num }`.
 
 ### `invalid_band_bounds`
@@ -367,7 +450,7 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 
 ### `invalid_band_center_tol`
 - **Severity**: error
-- **Description**: Banded objective center/tol are not numbers.
+- **Description**: Banded objective center/tol are not finite numbers (NaN and infinities are rejected), or tol is an integer beyond the float range.
 - **Example**: `band: { target: { center: "middle", tol: 5 } }`
 - **Remediation**: Use numeric values for center and tol.
 
@@ -377,6 +460,13 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 - **Example**: `band: { target: { center: 100, tol: 0 } }`
 - **Remediation**: Set tol > 0.
 
+### `non_finite_observed`
+- **Severity**: error
+- **Reported by**: `tvl-measure-validate`
+- **Description**: An objective's observed value in the measurement bundle (its `mean`, the mean of its `samples`, or a legacy `observed`) is NaN or an infinity, for example a crashed or empty measurement exported as `.nan`. Every comparison with NaN is false, so the value cannot be checked against a band.
+- **Example**: `objective_values: { latency_ms: { mean: .nan, std: 5, n: 30 } }`
+- **Remediation**: Re-run the measurement and record a finite value.
+
 ### `missing_band_target`
 - **Severity**: error
 - **Description**: Banded objective lacks target specification.
@@ -385,9 +475,9 @@ The codes below are also reported by `tvl-check-structural` when it cannot decid
 
 ### `invalid_band_alpha`
 - **Severity**: error
-- **Description**: Banded objective alpha is not in valid range.
+- **Description**: Banded objective alpha is not greater than 0 and below 0.5 (the TOST pass rule is not defined from 0.5 on).
 - **Example**: `band: { alpha: 1.5 }`
-- **Remediation**: Set alpha in (0, 1].
+- **Remediation**: Set alpha greater than 0 and below 0.5.
 
 ### `invalid_band_test`
 - **Severity**: error
@@ -439,7 +529,7 @@ The promotion policy compares a candidate with the incumbent. Under `dominance: 
 
 ### `invalid_min_effect`
 - **Severity**: error
-- **Description**: Epsilon value is not a non-negative number.
+- **Description**: Epsilon value is not a finite non-negative number (NaN and infinities are rejected), including an integer beyond the float range.
 - **Example**: `min_effect: { quality: -0.01 }`
 - **Remediation**: Set epsilon >= 0.
 
@@ -470,7 +560,7 @@ The promotion policy compares a candidate with the incumbent. Under `dominance: 
 ### `zero_trials`
 - **Severity**: error
 - **Reported by**: `tvl-ci-gate`, the `chance` report of `tvl-measure-validate`, and the promotion gate (`epsilon_pareto_gate`) in the Python package
-- **Description**: A chance constraint has `trials: 0`, or no trial count. The chance check is undefined without trials (precondition of Definition 9.8 in the formal semantics), so the gate returns the decision `Error`, which is neither `Reject` nor `NoDecision`. This is checked before any other decision branch. When the gate returns `Error`, `tvl-ci-gate` prints `Decision: Error` and exits 2; with `--json` it prints `{ "ok": false, "decision": "Error", "error": ..., "codes": ["zero_trials"], "warnings": ..., "evidence": ... }`. Which you see depends on the bundle form. With canonical `chance_outcomes`, a `trials` of 0 or a missing `trials` is a schema error when the file is loaded (exit 2, no `decision`). With the deprecated top-level `chance` summary, `summary.trials: 0` passes the schema and reaches the gate, which returns `Error` with `zero_trials` (exit 2). A bundle passed to the gate in Python, without the schema check, also gets `Error`.
+- **Description**: A chance constraint has `trials: 0`, or no trial count. The chance check is undefined without trials (precondition of Definition 9.8 in the formal semantics), so the gate returns the decision `Error`, which is neither `Reject` nor `NoDecision`. This is checked before any other decision branch. When the gate returns `Error`, `tvl-ci-gate` prints `Decision: Error` and exits 2; with `--json` it prints `{ "ok": false, "decision": "Error", "error": ..., "codes": ["zero_trials"], "warnings": ..., "evidence": ... }`. With `chance_outcomes`, a `trials` of 0 or a missing `trials` is a schema error when the file is loaded (exit 2, no `decision`). A bundle passed to the gate in Python, without the schema check, gets `Error`.
 - **Example**: the legacy bundle `{ "chance": { "safety": { "observed": 0.0 } }, "summary": { "trials": 0 } }`
 - **Remediation**: Provide at least one trial for every chance constraint.
 
@@ -498,7 +588,7 @@ The promotion policy compares a candidate with the incumbent. Under `dominance: 
 
 ### `invalid_convergence_threshold`
 - **Severity**: error
-- **Description**: Hypervolume convergence threshold is not positive. Hypervolume measures how much of the objective space the current set of non-dominated results covers; with `metric: hypervolume_improvement`, `threshold` is the minimum improvement of that measure, over the sliding `window`, needed to continue exploring.
+- **Description**: Hypervolume convergence threshold is not a finite number greater than 0, including an integer beyond the float range. Hypervolume measures how much of the objective space the current set of non-dominated results covers; with `metric: hypervolume_improvement`, `threshold` is the minimum improvement of that measure, over the sliding `window`, needed to continue exploring.
 - **Example**: `convergence: { metric: hypervolume_improvement, threshold: 0 }`
 - **Remediation**: Set threshold > 0.
 
@@ -685,7 +775,7 @@ These codes validate `promotion_policy.require_calibration`, the strict evidence
 ### `calibration_evidence_unsupported`
 - **Severity**: readiness issue (exit 2)
 - **Reported by**: `tvl-ci-gate` (and the promotion readiness report of `tvl-measure-validate`)
-- **Description**: The module is in a strict calibration evidence mode (RFC 0001 §3.6, RFC 0002 §5), but the measurement bundle and the `tvl-ci-gate` contract cannot validate calibration certificates, so promotion is refused. The gate checks the triggers it can see in the module: `require_calibration.enabled`, a cvar with `governance.require_calibration`, any declared cvar, a calibrated composite member, and non-empty `chance_constraints` when there is a cvar or calibrated composite member to certify. The operational-profile trigger of RFC 0001 §3.6 is not checked, because the gate does not receive the operational profile.
+- **Description**: The module is in a strict calibration evidence mode (RFC 0001 §3.6, RFC 0002 §5), but the measurement bundle and the `tvl-ci-gate` contract cannot validate calibration certificates, so promotion is refused. The gate checks the triggers it can see in the module: `require_calibration.enabled`, a cvar with `governance.require_calibration`, any declared cvar (whether or not the candidate consumes it, so a candidate that does not consume a declared cvar can be refused for a certificate it does not need), a calibrated composite member, and non-empty `chance_constraints` when there is a cvar or calibrated composite member to certify. The operational-profile trigger of RFC 0001 §3.6 is not checked, because the gate does not receive the operational profile.
 - **Example**: `promotion_policy: { require_calibration: { enabled: true } }`
 - **Remediation**: None within the current tools; this module cannot be promoted by `tvl-ci-gate` until calibration certificates are supported.
 
@@ -957,7 +1047,7 @@ Every finite binary64 number (the IEEE 754 double-precision floating-point forma
 
 ## Formal Verification Warnings
 
-These diagnostics indicate that the module uses features outside the formally verified TVL subset. The module may still be valid and functional, but the proved results, such as Encoding Soundness ([formal semantics §8.8](../../formalization/tvl-formal-semantics.md#88-encoding-soundness), Theorem 8.1), do not cover those features.
+These diagnostics indicate that the module uses features outside the formally verified TVL subset. The module may still be valid and functional, but the Lean proofs do not cover those features. The encoding theorem (Encoding Soundness, [formal semantics §8.8](../../formalization/tvl-formal-semantics.md#88-encoding-soundness), Theorem 8.1) is proved in Lean only for a model of the encoder, under hypotheses on the decoder, with values and thresholds already scaled; `proofs/PROOF_SUMMARY.md` states its exact scope.
 
 `cvars`, `policies` (RFC 0001), and `composites` (RFC 0002) are also outside the formally verified subset today: the Lean proof tree (machine-checked proofs in the Lean 4 theorem prover, `proofs/`) does not model them. The info diagnostic `outside_proved_subset` below reports this; see `formalization/tvl-formal-semantics.md` §1.4 for the full disclosure.
 
@@ -965,7 +1055,7 @@ These diagnostics indicate that the module uses features outside the formally ve
 - **Severity**: info
 - **Description**: The module declares a construct family that the Lean proofs do not model. It is emitted once per family present: `cvars`, `policies`, `composites` (an empty or absent section emits nothing). Callable domains are reported by `unverifiable_callable_type` instead.
 - **Example**: a module with a non-empty `cvars` list
-- **Impact**: The proved results (type soundness, and soundness of the SMT (satisfiability modulo theories) encoding) do not cover this construct. Info diagnostics are included in JSON output and printed in the text output of `tvl-validate` and `tvl-lint` (a successful `tvl-compose --validate` prints only the composed module in text mode). They never affect `ok` or the exit status of `tvl-validate`, `tvl-lint` or `tvl-compose --validate`.
+- **Impact**: The Lean proofs do not model this construct, so none of their results says anything about it. Info diagnostics are included in JSON output and printed in the text output of `tvl-validate` and `tvl-lint` (a successful `tvl-compose --validate` prints only the composed module in text mode). They never affect `ok` or the exit status of `tvl-validate`, `tvl-lint` or `tvl-compose --validate`.
 - **Remediation**: None required.
 
 ### `unverifiable_registry_domain`
@@ -973,7 +1063,7 @@ These diagnostics indicate that the module uses features outside the formally ve
 - **Code**: W6001
 - **Description**: Module uses a registry domain, which is outside the formally verified subset.
 - **Example**: `domain: { registry: model_catalog, filter: "version >= 2.0" }`
-- **Impact**: SMT encoding soundness (Theorem 8.1) does not apply to this module.
+- **Impact**: The encoding theorem (Theorem 8.1) does not cover a registry domain.
 - **Formal Property**: The meaning of a registry domain is undefined in the formal semantics, because it depends on external state (the registry contents); see formal semantics Definition 3.6.
 - **Remediation**: For formal guarantees, resolve the registry to an explicit enum domain before validation.
 
@@ -982,7 +1072,7 @@ These diagnostics indicate that the module uses features outside the formally ve
 - **Code**: W6002
 - **Description**: Module uses a callable type, which is outside the formally verified subset.
 - **Example**: `type: callable[Scorer]`
-- **Impact**: Type safety theorems do not apply to callable-typed TVARs.
+- **Impact**: The type soundness result does not cover callable-typed TVARs.
 - **Formal Property**: "Implements protocol" is not formally defined.
 - **Remediation**: For formal guarantees, replace with enum type listing known implementations.
 
@@ -991,7 +1081,7 @@ These diagnostics indicate that the module uses features outside the formally ve
 - **Code**: W6003
 - **Description**: A float domain is not precision-aligned to the current precision factor P (Definition 8.6): some value `v` of the domain has `v·P` not an integer. A range has the values `a + k·r`, so it is checked through its lower bound `a` and its resolution `r` (0.001 when omitted); when two values also collide after scaling, the message names them.
 - **Example**: `domain: { range: [0.0001, 0.001], resolution: 0.0001 }` with precision P=1000
-- **Impact**: The preconditions of SMT encoding soundness (Theorem 8.1) are not met, so the theorem does not cover this module; constraint checking may be incorrect.
+- **Impact**: A precondition of the encoding theorem (Theorem 8.1), precision alignment, is not met, so the theorem does not cover this domain.
 - **Formal Property**: Domain is not precision-aligned per Definition 8.6.
 - **Remediation**: Choose a precision factor P for which every declared value has `v·P` an integer; for a range, both the lower bound `a` and the resolution `r` must scale to integers. When it can, the message ends with `Suggested exact-alignment precision: P=N.` (also in `suggested_precision`); otherwise it ends with `Use exact rational or index encoding because an aligned integer precision could not be established.` For a set domain the suggested P aligns every value. For a range it is derived from the misaligned resolution alone (or, when the resolution is aligned, from the lower bound alone), so it may still leave the other one misaligned: for `{range: [0.00001, 0.001], resolution: 0.0003}` with P=1000 the suggestion is P=10000, but `0.00001·10000 = 0.1`. Check the suggested P against both `a` and `r` and re-run `tvl-lint`, or use an exact rational or index encoding. A factor based only on the smallest gap between values is not sufficient.
 
@@ -1004,7 +1094,7 @@ These diagnostics indicate that the module uses features outside the formally ve
 | 0 | Success under the tool's contract (see the 1.3 tool table below) |
 | 2 | A reported issue, validation or parse failure, or an unsuccessful gate decision, as specified by the tool |
 
-TVL tools use 0 and 2 for their documented results, except `tvl-config-validate`, which exits 5 when validation fails or it refuses a construct. Exit 1 is not a defined diagnostic outcome. Diagnostics with severity `info` never change the exit status.
+TVL tools use 0 and 2 for their documented results, except `tvl-config-validate`, which exits 5 when validation fails or it refuses a construct. Exit 1 is not a defined diagnostic outcome. `tvl-compile-runtime` does not report an internal error (a bug in the toolchain, not a problem with the input) as one of these codes: it exits 1 with a Python traceback, and such a failure should be reported as a bug. Diagnostics with severity `info` never change the exit status.
 
 ---
 
@@ -1025,18 +1115,15 @@ TVL tools use 0 and 2 for their documented results, except `tvl-config-validate`
 | `undeclared_tvar` | error | Structural | Unknown TVAR |
 | `constraint_value_out_of_domain` | error | Structural | Value outside domain |
 | `constraint_type_mismatch` | error | Structural | Type mismatch |
-| `constraint_operator_type_mismatch` | error | Structural | Wrong operator |
 | `invalid_structural_expression` | error | Structural | Parse error |
+| `ambiguous_bare_word` | error | Structural | Unquoted word is both a TVAR and a value |
+| `unknown_bare_word` | error | Structural | Unquoted word is neither a TVAR nor a value |
 | `invalid_constraint_expression` | error | Structural | Non-string expr |
-| `non_linear_structural` | error | Structural | Non-linear expr |
-| `unsupported_structural_literal` | error | Structural | Unsupported literal |
-| `invalid_interval` | error | Structural | Bad interval |
-| `unsupported_strict_interval` | error | Structural | Strict bound on int |
 | `float_equality` | warning | Structural | Float equality |
 | `derived_references_tvar` | error | Derived | TVAR in derived |
 | `non_linear_derived` | error | Derived | Non-linear derived |
 | `derived_invalid_symbol_reference` | error | Derived | Symbol other than `env.context.*` in derived |
-| `legacy_objective_epsilon` | warning | Objective | Deprecated epsilon |
+| `legacy_objective_epsilon` | error | Objective | Removed epsilon field |
 | `invalid_band_target` | error | Objective | Bad band target |
 | `invalid_band_bounds` | error | Objective | Bad band bounds |
 | `invalid_band_center_tol` | error | Objective | Bad center/tol |
@@ -1056,7 +1143,7 @@ TVL tools use 0 and 2 for their documented results, except `tvl-config-validate`
 | `invalid_convergence_threshold` | error | Exploration | Bad threshold |
 | `invalid_convergence_window` | error | Exploration | Bad window |
 | `invalid_budget_max_trials` | error | Operational | max_trials not positive |
-| `invalid_budget_max_spend` | error | Operational | max_spend_usd negative |
+| `invalid_budget_max_spend` | error | Operational | max_spend_usd negative or not finite |
 | `invalid_budget_max_wallclock` | error | Operational | max_wallclock_s not positive |
 | `unsupported_derived_expression` | error | Operational | Derived constraint not `LinExpr OP Number` (a linear expression compared with a number) |
 | `unknown_derived_symbol` | error | Operational | env.context symbol not defined |
@@ -1064,6 +1151,7 @@ TVL tools use 0 and 2 for their documented results, except `tvl-config-validate`
 | `derived_constraint_violation` | error | Operational | Derived constraint false for the environment |
 | `duplicate_domain_value` | error | Domain | Repeated domain member |
 | `non_finite_domain_value` | error | Domain | NaN or infinity in a domain |
+| `non_finite_observed` | error | Measurement | NaN or infinity as an observed objective value |
 | `invalid_enum_domain` | error | Domain | Enum member does not match `enum[T]` |
 | `invalid_tuple_domain` | error | Domain | Bad tuple components |
 | `malformed_structural_constraint` | error | Structural | Entry is not {when,then} or {expr} |
@@ -1072,7 +1160,6 @@ TVL tools use 0 and 2 for their documented results, except `tvl-config-validate`
 | `structural_solver_inconclusive` | error | Structural | Solver status not OPTIMAL, FEASIBLE or INFEASIBLE; undecided |
 | `structural_witness_unverified` | error | Structural | Witness failed the exact re-check |
 | `structural_witness_too_large` | error | Structural | Witness value too large to print exactly |
-| `structural_ill_typed_atom` | error | Structural | Atom has no typed truth value |
 | `structural_non_finite_domain` | error | Structural | NaN or infinity in a TVAR declaration |
 | `structural_unresolved_domain` | error | Structural | Atom over an unresolved registry domain |
 | `structural_pair_table_too_large` | error | Structural | TVAR equality table over 1,000,000 rows |
@@ -1184,8 +1271,9 @@ Every diagnostic has the same shape as the codes above: `{ code, message, path, 
 | Code | Severity | Reported by | What it means | What to do |
 |---|---|---|---|---|
 | `unsupported_construct` | error | various tools | a tool met a 1.3 construct it does not implement (`requirements`, `monitors`, `responses`, `tvl_pack`, `monitor_outcomes`, `runtime_report`) and refused instead of ignoring it. The first construct found is named. | use a tool that supports the construct (for a pack: `tvl-validate`, `tvl-lint`, `tvl-compose`, `tvl-compile-runtime`), or remove the construct for that tool |
-| `runtime_version_required` | error | lint | the document uses `requirements`, `monitors` or `responses`, or is a `tvl_pack`, and has no `tvl_version` | add `tvl_version: "1.5"` for breach persistence or census aggregates ([RFC 0005](../../formalization/rfc-0005-persistence-and-census-aggregates.md)); at least "1.4" for reactive outcomes and notification guards ([RFC 0004](../../formalization/rfc-0004-reactive-outcomes-and-guards.md)); otherwise "1.3", "1.4" or "1.5" |
-| `declared_version_below_constructs` | error | lint | `tvl_version` is not a supported quoted runtime version ("1.3", "1.4" or "1.5"; unquoted versions are numbers), reactive outcomes or guards use "1.3", or breach persistence or census aggregates use "1.3" or "1.4" | use "1.5" for RFC 0005 constructs, at least "1.4" for RFC 0004 constructs, otherwise "1.3", "1.4" or "1.5", quoted |
+| `runtime_version_required` | error | lint | the document uses `requirements`, `monitors` or `responses`, or is a `tvl_pack`, and has no `tvl_version` | add `tvl_version: "1.5"` for breach persistence or census aggregates ([RFC 0005](../../formalization/rfc-0005-persistence-and-census-aggregates.md)); at least "1.4" for reactive outcomes and notification guards ([RFC 0004](../../formalization/rfc-0004-reactive-outcomes-and-guards.md)); otherwise any of "1.3", "1.4", "1.5", "1.7", "1.8" or "1.9" |
+| `unknown_tvl_version` | error | lint, parse, compose, compile, checks | a document declares a `tvl_version` that is not a known language version ("1.0" to "1.9"); a document that declares none stays valid where it was valid before | declare a known version, or none |
+| `declared_version_below_constructs` | error | lint | `tvl_version` is not a supported quoted runtime version ("1.3", "1.4", "1.5", "1.6", "1.7", "1.8" or "1.9"; unquoted versions are numbers), reactive outcomes or guards use "1.3", or breach persistence or census aggregates use "1.3" or "1.4" | use "1.5" for RFC 0005 constructs, at least "1.4" for RFC 0004 constructs, "1.8" or "1.9" for RFC 0013 constructs, otherwise any accepted version, quoted |
 | `runtime_unsupported_capability` | error | platform | the target platform has not enabled the monitor's kind, source, method or predicate class | change the declaration to something the platform supports, or ask the platform to enable it |
 | `response_action_unsupported` | error | platform | the target platform cannot carry out a rule's action | remove the rule or pick an action the platform supports |
 
@@ -1254,6 +1342,10 @@ A value of the wrong JSON type, for example a string where an integer is require
 |---|---|---|---|---|
 | `closure_unreachable` | error | lint, compose | `closure_max_age_hours * 60` is less than `closure_windows * tumbling_hours * 60 + grace_minutes + 60`, so clean windows can never be fresh enough to close an episode (also checked on the composed result) | raise `closure_max_age_hours`, or shorten the window, grace or `closure_windows` |
 | `evaluation_schedule_mismatch` | error | compose | a module monitor and its floor, an overlay and its base, or two meet inputs differ in window length, grace, horizon or false-alarm budget | make the schedules identical |
+| `floor_min_samples_mismatch` | error | compose, compile | a monitor matched by a pack floor declares a `min_samples` other than the floor's, in the module, in a later overlay or in a later pack. The message names the field and both declarations. A larger value is not tighter here: below `min_samples` a window is `UNKNOWN(insufficient)` and never `BREACHED`, so raising it hides a breach the floor would show | omit `min_samples` to inherit the floor's value, or write the same value |
+| `floor_max_unresolved_fraction_mismatch` | error | compose, compile | a monitor matched by a pack floor declares a `max_unresolved_fraction` other than the floor's, higher or lower, in the module, in a later overlay or in a later pack. The message names the field and both declarations. A lower value is not tighter here: a window with more unresolved units than the fraction tolerates may be `UNKNOWN(unresolved)`, so lowering it could hide a breach | omit `max_unresolved_fraction` to inherit the floor's value, or write the same value |
+| `meet_incompatible_sections` | error | compose | `--meet` of two modules whose sections outside `requirements`, `monitors`, `responses` and `tvl_version` are not equal as canonical data. The message names the sections and both operands | use an overlay to change those sections, or make them equal |
+| `pack_requirement_unmonitored` | error | lint (pack), compose, compile | a pack requirement that no monitor of the pack observes, so the floor could never be enforced | add the monitor that observes the requirement, or remove the requirement |
 | `requirement_weaker_than_floor` | error | compose | the module's monitor or obligation bound is weaker than the pack floor on a composed field (higher `max_rate`, lower `confidence`, ...) | tighten your numbers to the floor or better |
 | `runtime_duplicate_key` | error | lint | two monitors have the same effective key (same requirement identity: kind, unit, population and predicate; and same source, environment, attribution, method and `threshold_factor`), or two monitors serve one obligation | keep one, or change what they measure; use a burn monitor for a second tier |
 | `recovery_deadline_impossible` | error | lint, compose | `within_hours` is less than `closure_windows * tumbling_hours`, so an episode could never close in time (equal is fine; also checked on the composed result) | raise `within_hours` or shorten the window or `closure_windows` |
@@ -1267,7 +1359,8 @@ A value of the wrong JSON type, for example a string where an integer is require
 |---|---|---|---|---|
 | `runtime_unresolved_alias` | error | compile | a name has no entry in the token map, the token map is missing, unreadable or malformed, or an entry breaks the one-to-one rule. The message does not say which entry. | check that the map covers every module, requirement, monitor, response, rule, environment (including the default `production`), selector `ref`, protocol state and customer checker you use |
 | `runtime_unsafe_egress` | error | compile | the compiled hosted contract failed its own closed-schema self-check, or does not correspond to your module through the token map (for example a crossed or malformed reference) | check the token map entries; if the map is right, treat it as a toolchain bug. Nothing is written. |
-| `schema_error` | error | lint, compile | a document fails its JSON Schema: an unknown key, a wrong type, or a missing always-required key | see the message path; for a rule written with `on:` rename it `trigger` |
+| `schema_error` | error | lint, compile | a document fails its JSON Schema: an unknown key, a wrong type, or a missing always-required key. In `tvl-compile-runtime`, a module or `--pack` file that is missing, unreadable or not valid YAML or JSON also reports `schema_error`. Any exception that is not a `ValueError`, `OSError` or `OverflowError` is not reported with this code: it propagates as a traceback. | see the message path; for a rule written with `on:` rename it `trigger` |
+| `io_error` | error | compile | the compiled artifacts could not be written to `--out-dir`: for example a regular file is in the way, or the directory or its parent is not writable. The message names the directory and the operating-system cause; the documents themselves are valid. Path: `out_dir`. | make `--out-dir` a writable directory, or choose another; any previous artifact pair there is left unchanged |
 
 ### Responses
 
@@ -1303,7 +1396,19 @@ Reactive constructs require quoted `tvl_version` "1.4" or later ("1.5" is also a
 
 | Code | Severity | Reported by | What it means | What to do |
 |---|---|---|---|---|
-| `missing_monitor_counts` | readiness issue (exit 2) | gate | a promotion monitor has no `monitor_outcomes.<monitor name>` in the candidate bundle, or its `k` is greater than `n`; for a promotion `aggregate_bound` monitor (1.8), the outcome is not `{ n, sum, complete }` | supply `{ n, k }`, where `n` counts the resolved evaluation-set units in the monitor's population and `k` the violating ones (and `complete: true` for a zero-tolerance monitor); for an aggregate monitor supply `{ n, sum, complete }` with `sum` an exact decimal string |
+| `missing_monitor_counts` | readiness issue (exit 2) | gate | a promotion monitor has no `monitor_outcomes.<monitor name>` in the candidate bundle, or it lacks one of `n`, `k`, `u`, `pl` (none is read as 0), or lacks a boolean `complete` for a zero-tolerance monitor, or its `k` is greater than `n`; for a promotion `aggregate_bound` monitor (1.8), the outcome is not `{ n, sum, complete }` | supply `{ n, k }`, where `n` counts the resolved evaluation-set units in the monitor's population and `k` the violating ones (and `complete: true` for a zero-tolerance monitor); for an aggregate monitor supply `{ n, sum, complete }` with `sum` an exact decimal string |
+| `invalid_configuration` | refusal (exit 2, no `decision`) | gate | the candidate's configuration is not valid for the module (a domain, structural or derived check failed or could not be evaluated), or the candidate bundle's `evaluation.config_digest` is missing or differs; `issues` lists each reason | fix the configuration, or measure the configuration you submit and state its digest (`tvl-config-validate --json` prints `config_digest`) |
+| `configuration_unevaluable` | issue under `invalid_configuration` | gate, `tvl-config-validate` | a check could not be evaluated for the candidate (a registry domain that is not resolved, an environment symbol that is missing); it is never a pass | make the check evaluable: resolve the domain or supply the environment value |
+| `config_digest_missing`, `config_digest_mismatch` | issue under `invalid_configuration` | gate, `tvl-measure-validate` | the candidate bundle's `evaluation.config_digest` is absent, or is not the digest of the submitted configuration's `assignments` (SHA-256 of their canonical JSON) | re-run the evaluation for this configuration, or submit the configuration that was measured |
+| `duplicate_assignment_path` | issue (configuration load, `validate_configuration`, `tvl-lint`, `tvl-check-operational`) | gate, `tvl-config-validate`, `tvl-measure-validate`, `tvl-lint`, `tvl-check-operational` | two entries of `assignments`, or of the module's `environment.context` (path `environment.context`), flatten to one variable path (`a.b: 1` beside `a: {b: 2}`), so the order of the keys would decide which value counts | give each variable once |
+| `assignment_number_inexact` | issue (configuration load, `validate_configuration`) | gate, `tvl-config-validate`, `tvl-measure-validate` | a number in `assignments` whose exact decimal text is not the value its canonical JSON form gives (more than 17 significant digits, or not finite), so two settings would share a digest | write the shortest form of the number, as a JSON writer prints it |
+| `evidence_mismatch` | refusal (exit 2, no `decision`) | gate | a bundle's `evaluation` block (`dataset`, `snapshot_id`, and `seed` and `digest` when the module pins them) differs from the module's evaluation set (its holdout if declared) or environment snapshot; the issue path is `<incumbent or candidate>.evaluation.<key>` | evaluate on the module's pinned set and snapshot; the block is the producer's declaration, not proof |
+| `malformed_evidence_section` | readiness issue (library raises) | gate | `objective_values`, `chance_outcomes` or `monitor_outcomes` is present and not a mapping | write the section as a mapping from names to entries |
+| `unknown_evidence_name` | readiness issue (exit 2); the library raises | gate | an `objective_values`, `chance_outcomes` or promotion-monitor `monitor_outcomes` entry names something the module does not declare; the path is `<section>.<name>` | remove the entry, or declare it in the module |
+| `contradictory_counts` | readiness issue (exit 2); the library raises | gate | a `chance_outcomes` entry has `violations` greater than `trials`, a count that is not a non-negative integer, or no `violations`; it is malformed evidence, never a decision | state both counts as measured |
+| `mixed_evidence_form` | readiness issue (exit 2) | gate | the two arms of one objective use different forms (`samples` against `mean`/`std`/`n`) | give both arms the same form |
+| `paired_evidence_invalid` | readiness issue (exit 2) | gate | `paired: true` with samples of unequal length, or without samples on both arms | give both arms one sample per example, in the same order |
+| `invalid_objective_entry` | schema issue (exit 2) | gate, `tvl-measure-validate` | an objective entry is not exactly `samples` (finite numbers, at least one) or `mean`, `std` (finite, >= 0) and `n` (integer >= 2); the issue path names the field | write one closed form per objective |
 | `realization_count_mismatch` | readiness issue (exit 2) | gate | in a 1.8 module, the `n` of a promotion monitor of a realized requirement differs from the Holdout count of its Realization (with `among`: is above it); an `aggregate_bound` requirement has no binding (RFC 0013 §2.7) | report the monitor over exactly the Holdout examples the Realization counts, or update the Realization's `examples.holdout` and `evaluation_set.version` |
 | `runtime_report_conservation` | error | platform | a window report breaks count conservation, or does not match its contract, the window grid or the sampling commitment | fix the producer of the report; the error repeats no input |
 
@@ -1314,7 +1419,7 @@ Reactive constructs require quoted `tvl_version` "1.4" or later ("1.5" is also a
 | `tvl-validate`, `tvl-lint` | no issue, or only `info` issues | any `error` or `warning` issue |
 | `tvl-compose` | composed | any composition error or unreadable input |
 | `tvl-compile-runtime` | both files written, or token-map template printed (warnings allowed) | any error |
-| `tvl-ci-gate module incumbent candidate` | `Promote` | `Reject`, `NoDecision`, `Error` (an undefined check such as `zero_trials`), not ready, or any error |
+| `tvl-ci-gate module incumbent candidate --config config` | `Promote` | `Reject`, `NoDecision`, `Error` (an undefined check such as `zero_trials`), not ready, or any error |
 
 ## TVL 1.8 diagnostics (RFC 0013)
 
@@ -1375,7 +1480,7 @@ any 1.7 construct with `unsupported_construct`, because projection format /4 is 
 | `protects_unknown_requirement` | a `protects` name that is not a requirement of the module |
 | `release_rollback_deferred` | `target: release_rollback_target`; release rollback is deferred out of TVL 1.7 (RFC 0012 §2.5) |
 | `acceptance_record_invalid` | a `tvl-release-acceptance/1` document fails its schema, or `expires_at` is not after `decided_at`, or `expires_at - decided_at` exceeds 7 days (`tvl.release_acceptance.validate_acceptance`) |
-| `declared_version_below_constructs` (reused) | a 1.7 construct in a module that declares 1.3, 1.4 or 1.5 |
+| `declared_version_below_constructs` (reused) | a 1.7 construct in a module that declares 1.3, 1.4 or 1.5 (1.7, 1.8 and 1.9 accept it) |
 | `runtime_version_required` (reused) | a 1.7 construct in a module with no `tvl_version` |
 | `runtime_unknown_kind` (reused) | an external kind, `match` value or `closure_scope` outside its sealed enumeration |
 | `runtime_invalid_profile` (reused) | a malformed `schedule` record, or `every_days` outside 1..366 |

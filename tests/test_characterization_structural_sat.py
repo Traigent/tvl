@@ -236,9 +236,10 @@ def test_encode_condition_int_literal(op: str) -> None:
     )
 
 
-def test_encode_condition_int_literal_true_encodes_as_one() -> None:
+def test_encode_condition_int_literal_true_is_not_the_number_one() -> None:
+    # RFC 0015 section 2.10: a boolean is not a number in encode either, so ``n = true`` holds nowhere.
     domains = {"n": INT}
-    assert _truth_table(domains, Condition("n", "==", True)) == _expected(domains, lambda v: v == 1)
+    assert _truth_table(domains, Condition("n", "==", True)) == _const(domains, 0)
 
 
 @pytest.mark.parametrize("value", ["x", 2.5, None])
@@ -296,13 +297,17 @@ def test_encode_condition_float_literal_unencodable_or_unknown_op_is_false(op: s
         ("==", True, lambda v: v == 1),
         ("==", False, lambda v: v == 0),
         ("!=", True, lambda v: v != 1),
-        ("==", 1, lambda v: v == 1),
         ("<", True, lambda v: v < 1),
     ],
 )
 def test_encode_condition_bool_literal(op: str, value: Any, predicate: Callable[[int], bool]) -> None:
     domains = {"b": BOOL}
     assert _truth_table(domains, Condition("b", op, value)) == _expected(domains, predicate)
+
+
+def test_encode_condition_bool_literal_number_is_not_a_bool() -> None:
+    domains = {"b": BOOL}
+    assert _truth_table(domains, Condition("b", "==", 1)) == _const(domains, 0)
 
 
 def test_encode_condition_bool_literal_unencodable_is_false() -> None:
@@ -387,7 +392,8 @@ def test_candidate_values_large_int_range_uses_bounds_and_neighbours() -> None:
 def test_candidate_values_int_bool_condition_value() -> None:
     domains = {"n": Domain(path="n", kind="int", minimum=-50, maximum=50)}
     exprs = [_expr([Condition("n", "==", True)])]
-    assert _candidate_values(domains, exprs) == {"n": [-50, 0, 1, 2, 50]}
+    # A bool is not a number: it adds no neighbours (only the bool-equal integer 1 is a candidate).
+    assert _candidate_values(domains, exprs) == {"n": [-50, 1, 50]}
 
 
 def test_candidate_values_unbounded_int_without_conditions() -> None:

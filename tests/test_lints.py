@@ -521,6 +521,29 @@ class FormalVerificationScopeTests(unittest.TestCase):
             self.assertIn(key, warns[0]["message"])
             self.assertIn("proofs/PROOF_SUMMARY.md", warns[0]["message"])
 
+    def test_proof_scope_messages_do_not_claim_a_proved_encoder(self) -> None:
+        """PROOF_SUMMARY.md: the encoding theorem is about a model of the encoder, under hypotheses.
+
+        No lint message may say that a proved guarantee covers the Python tools or
+        that the encoding soundness theorem "holds" for a module.
+        """
+        doc = _base_module()
+        doc["cvars"] = [{"name": "c1"}]
+        doc["tvars"] = [
+            {"name": "r", "type": "enum[str]", "domain": {"registry": "m", "filter": "v"}},
+            {"name": "f", "type": "float", "domain": {"set": [0.0001, 0.5]}},
+        ]
+        texts = [
+            i["message"]
+            for i in lint_module(doc)
+            if i["code"] in ("outside_proved_subset", "unverifiable_registry_domain", "inadequate_precision")
+        ]
+        self.assertEqual(3, len(texts))
+        for text in texts:
+            self.assertNotIn("SMT encoding soundness", text)
+            self.assertNotIn("Proved guarantees", text)
+            self.assertNotRegex(text, r"theorem (does|may) ?(not)? ?hold|soundness .* hold")
+
     def test_outside_proved_subset_all_families_three_warnings(self) -> None:
         doc = _base_module()
         doc["cvars"] = [{"name": "c1"}]

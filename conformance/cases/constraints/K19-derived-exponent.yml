@@ -1,0 +1,12 @@
+id: K19
+description: "a derived constraint is read with the evaluator's tokens: 1e-3 is a number, not a symbol, in the lint too"
+rfc: "RFC 0015 section 2.7"
+context: {n: 1}
+tvars:
+  - {name: x, type: bool, domain: [true, false]}
+derived:
+  - "env.context.n >= 1e-3"
+expect:
+  structural: {exit: 0, status: passed}
+  validate: {error_codes: []}
+  operational: {ok: true}

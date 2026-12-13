@@ -1,0 +1,15 @@
+id: K18b
+description: "integers above 2^53 compare exactly from the token to the comparison"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: m, type: "enum[int]", domain: {set: [9007199254740992, 9007199254740993]}}
+structural:
+  - "m > 9007199254740992"
+variant_structural:
+  - "m >= 9007199254740993"
+expect:
+  structural: {exit: 0, status: passed, assignment: {m: 9007199254740993}}
+  validate: {error_codes: []}
+  configs:
+    - {assignments: {m: 9007199254740993}, ok: true}
+    - {assignments: {m: 9007199254740992}, ok: false, codes: [constraint_failed]}

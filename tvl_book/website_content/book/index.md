@@ -25,7 +25,7 @@ flowchart LR
     C --> D{Dominates Incumbent?}
     D -- Yes --> E[Promote with Gate]
     D -- No --> F[Tune Constraints or Budget]
-    E --> G[Deterministic Export]
+    E --> G[Promoted configuration]
     F --> B
 ```
 
@@ -35,13 +35,13 @@ flowchart LR
 |---------|-------|---------------|
 | [Motivation](chapter-01-motivation.md) | Why prone-to-drift pipelines need TVL | Baseline campus RAG spec |
 | [Language Basics](chapter-02-basics.md) | Anatomy of a TVL spec | Quickstart YAML + Python inspector |
-| [Constraints & Units](chapter-03-constraints.md) | Declarative constraints in typed DNF, checked with SAT/SMT tools | Constraint lab spec + pytest |
+| [Constraints & Units](chapter-03-constraints.md) | Declarative constraints in typed DNF, checked with a CP-SAT solver | Constraint lab spec + pytest |
 | [Patterns](chapter-04-patterns.md) | Inheritance, overlays, and hotfixes | Environment tree + overlay YAML |
 | [Integration](chapter-05-integration.md) | TVL with external tools: TVO (Traigent's optimizer) and DVL | Deployment manifest + CI script |
-| [Requirements in Production](chapter-06-requirements-in-production.md) | TVL 1.3 (accepted; still valid in TVL 1.5): requirements, monitors and responses after release | Campus latency module, organisation floor pack |
+| [Requirements in Production](chapter-06-requirements-in-production.md) | TVL 1.3 (accepted; still valid in TVL 1.9): requirements, monitors and responses after release | Campus latency module, organisation floor pack |
 | [Resources](resources.md) | Commands, references, and next steps | Tooling cheat sheet |
 | [Hands-on Labs](labs.md) | Run Traigent examples aligned with the chapters | Hello World, Tradeoffs, Guardrails |
-| [Guided Walkthrough](walkthrough.md) | Step-by-step SDK tour | `walkthrough.sh` script |
+| [Guided Walkthrough](walkthrough.md) | Step-by-step SDK tour | `test_all_examples.sh` script |
 | [Playground](playground.md) | Streamlit control center for experiments | Problem manager + visualizations |
 
 ## Hands-On Materials

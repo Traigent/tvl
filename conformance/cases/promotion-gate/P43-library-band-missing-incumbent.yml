@@ -1,0 +1,33 @@
+case_format: tvl-gate-case/1
+id: P43
+description: 'library: a banded objective missing from the incumbent never promotes'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+kind: library
+calls:
+- changes:
+    module.tvl.yml: &id001
+      objectives:
+      - name: accuracy
+        direction: maximize
+      - name: length
+        band:
+          target:
+          - 95
+          - 105
+          test: TOST
+          alpha: 0.05
+    candidate.bundle.yml: &id002
+      objective_values:
+        length:
+          mean: 100
+          std: 2
+          n: 50
+  decision: NoDecision
+- changes:
+    module.tvl.yml: *id001
+    incumbent.bundle.yml: *id002
+    candidate.bundle.yml: *id002
+  decision: Promote
+expected:
+  raises: SchemaError

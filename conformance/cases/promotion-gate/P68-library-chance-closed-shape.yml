@@ -1,0 +1,57 @@
+case_format: tvl-gate-case/1
+id: P68
+description: 'library: a supplied chance outcome has the closed shape {violations, trials} in both bundles; trials: null and an extra key are malformed, an incumbent without trials too'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+kind: library
+calls:
+- changes:
+    module.tvl.yml: &chance_module
+      promotion_policy:
+        chance_constraints:
+        - name: harm_rate
+          threshold: 0.05
+          confidence: 0.95
+    incumbent.bundle.yml:
+      chance_outcomes:
+        harm_rate:
+          violations: 0
+          trials: ~
+    candidate.bundle.yml: &candidate_ok
+      chance_outcomes:
+        harm_rate:
+          violations: 0
+          trials: 500
+  issue_code: contradictory_counts
+- changes:
+    module.tvl.yml: *chance_module
+    incumbent.bundle.yml:
+      chance_outcomes:
+        harm_rate:
+          violations: 0
+    candidate.bundle.yml: *candidate_ok
+  issue_code: contradictory_counts
+- changes:
+    module.tvl.yml: *chance_module
+    incumbent.bundle.yml:
+      chance_outcomes:
+        harm_rate:
+          violations: 0
+          trials: 100
+          extra: 1
+    candidate.bundle.yml: *candidate_ok
+  issue_code: contradictory_counts
+- changes:
+    module.tvl.yml: *chance_module
+    candidate.bundle.yml:
+      chance_outcomes:
+        harm_rate:
+          violations: 0
+          trials: 0
+  decision: Error
+- changes:
+    module.tvl.yml: *chance_module
+    candidate.bundle.yml: *candidate_ok
+  decision: Promote
+expected:
+  raises: SchemaError

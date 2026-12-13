@@ -7,11 +7,18 @@
 # `run:` step below locally except the install step, in order, and checks the exit statuses.
 # It does not run GitHub-hosted Actions: `uses:` steps and triggers are not executed.
 #
+# Every `run:` step stops at its first failing command (`shell: bash` below is `bash -eo
+# pipefail`), and a failing step fails the job, so later steps never run on a bad input.
+#
 # The gate exits 0 only on Promote. Reject, NoDecision and unusable inputs exit 2, so the
-# job fails unless the evidence supports the change. When both bundles carry identical
-# evidence the gate says NoDecision, so run the job only on changes to the module and
-# configurations (the `paths` filters below, on both pull_request and push). Change them
-# along with `env`. Deploying stays your own step: the
+# job fails unless the evidence supports the change. Before it looks at any number, the
+# gate checks that the candidate's configuration is valid for the module, that the candidate
+# bundle says it measured that configuration (`evaluation.config_digest`), and that both
+# bundles say they were measured on the module's evaluation set and snapshot. Those
+# statements are the evaluator's declarations: the gate cannot see how the numbers were
+# produced. When both bundles carry identical evidence the gate says NoDecision, so run the
+# job only on changes to the module and configurations (the `paths` filters below, on both
+# pull_request and push). Change them along with `env`. Deploying stays your own step: the
 # deploy job below is a placeholder that runs only after the gate job passes.
 name: tvl
 
@@ -24,6 +31,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   gate:
@@ -74,11 +85,11 @@ jobs:
         run: |
           status=0
           tvl-ci-gate "$MODULE" "$EVIDENCE/incumbent.synthetic.measure.yml" \
-            "$EVIDENCE/candidate.synthetic.measure.yml" --json > "$EVIDENCE/gate.json" || status=$?
+            "$EVIDENCE/candidate.synthetic.measure.yml" --config "$CANDIDATE" --json > "$EVIDENCE/gate.json" || status=$?
           python - "$EVIDENCE/gate.json" <<'PY'
           import json, sys
           report = json.load(open(sys.argv[1]))
-          if "decision" not in report:  # unusable input: an error report, no decision
+          if "decision" not in report:  # unusable input or a refusal: an error report, no decision
               sys.exit(f"No decision: {report.get('error')}")
           print(report["decision"] + ":", report["evidence"]["summary"]["decision_reason"])
           PY

@@ -373,6 +373,11 @@ dominance computation. The fail-closed law (Property P7):
 > outcome is the explicit no-certified-selection result, never the highest-scoring
 > trial.
 
+**Clarification (RFC 0015, §2.6).** Strict mode is still triggered by a non-empty `promotion_policy.chance_constraints`,
+and the ban on a fallback winner still holds. Calibration certificates are demanded only for calibrated variables that
+the candidate consumes (the `CalibrationPass` conjunct above ranges over those). A module whose only strict trigger is
+its chance constraints consumes no calibrated variable, so it needs no certificate and gets a decision.
+
 This sits at **Layer 2 (behavioral acceptability)** of §1.5.4 — `require_calibration`
 is an acceptability filter exactly like `chance_constraints`: it determines *if* a
 candidate is admissible, not *how* it compares (the ≻_ε dominance relation is

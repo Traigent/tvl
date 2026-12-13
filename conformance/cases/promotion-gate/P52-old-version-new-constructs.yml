@@ -1,0 +1,17 @@
+case_format: tvl-gate-case/1
+id: P52
+description: a module below the version of its constructs is refused by the lint before any evidence is
+  read
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    tvl_version: '1.2'
+    monitors: []
+    requirements: []
+expected:
+  exit_code: 2
+  absent:
+  - decision
+  issues:
+  - code: declared_version_below_constructs

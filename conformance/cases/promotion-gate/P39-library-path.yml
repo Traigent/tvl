@@ -1,0 +1,22 @@
+case_format: tvl-gate-case/1
+id: P39
+description: the library gate rejects a non-canonical entry before any statistic and returns no decision
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+kind: library
+calls:
+- changes:
+    candidate.bundle.yml:
+      objective_values:
+        accuracy:
+          p_value: 0.0
+          delta: 1.0
+- changes:
+    candidate.bundle.yml:
+      objective_values:
+        accuracy:
+          samples:
+          - 0.9
+          - 0.91
+expected:
+  raises: SchemaError

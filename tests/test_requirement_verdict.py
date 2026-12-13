@@ -148,7 +148,7 @@ def test_zero_tolerance_incomplete_is_no_decision():
 
 def test_unresolved_units_are_engine_required_whatever_the_size():
     req, mon = rate()
-    answer = evaluate_promotion_monitor(req, mon, {"n": 5, "k": 0, "u": 1, "complete": True})
+    answer = evaluate_promotion_monitor(req, mon, {"n": 5, "k": 0, "pl": 0, "u": 1, "complete": True})
     assert requirement_verdict(answer, 5, 29) == "NoDecision(engine_required)"
 
 
@@ -382,7 +382,7 @@ def test_rate_bound_prints_values_at_large_counts(n, bound):
 
 def test_large_counts_in_the_gate_report():
     req, mon = rate()
-    result = {"verdict": "UNKNOWN", "reason": "inconclusive", "counts": {"n": 100_000, "k": 9_000}}
+    result = {"verdict": "UNKNOWN", "reason": "inconclusive", "counts": {"n": 100_000, "k": 9_000, "u": 0, "pl": 0}}
     started = time.perf_counter()
     fields = monitor_report(req, mon, result)
     assert time.perf_counter() - started < 5

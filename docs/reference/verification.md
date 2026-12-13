@@ -47,7 +47,6 @@ The undecided cases are:
 | `structural_encoding_overflow` | the exact integer encoding of a numeric TVAR is too large for the solver |
 | `structural_witness_unverified` | the solver's witness failed the exact re-check |
 | `structural_witness_too_large` | a witness value is too large to print exactly |
-| `structural_ill_typed_atom` | an atom has no typed truth value (unknown TVAR, mismatched types, a bool compared with a number) |
 | `structural_non_finite_domain` | a TVAR declaration contains NaN or an infinity |
 | `structural_unresolved_domain` | an atom uses a registry domain that is not resolved |
 | `structural_pair_table_too_large` | an equality between two enum TVARs needs more than 1,000,000 value pairs |
@@ -65,8 +64,9 @@ The checker compares numbers exactly, as rationals, never as binary64 floats (th
 *   A numeric literal is read from its source text. `0.1` means exactly one tenth, and `0.100000000000000001` is a different value.
 *   A float range with a resolution is the grid `min + i * resolution` for whole numbers `i` from 0 up to the largest point not above `max` (formal semantics Definition 3.6). A resolution that does not divide the range is fine: `{range: [0, 1], resolution: 0.3}` is `{0, 0.3, 0.6, 0.9}`, so `t >= 0.95` is UNSAT.
 *   Strict comparisons are exact: on that grid `t > 0.6` admits `0.9` and not `0.6`.
-*   An `int` TVAR compared with a fractional literal is decided exactly: `n = 1.5` is false for every integer, `n > 1.5` means `n >= 2`, and `n != 1.5` is always true. (`tvl-validate` rejects such a literal for an `int` TVAR as `constraint_type_mismatch`; the structural checker still decides it exactly when run on its own.)
-*   A `bool` TVAR equals only `true` or `false`. It never equals `1` or `0`; comparing it with a number is `structural_ill_typed_atom`.
+*   An `int` TVAR compared with a fractional literal is ill typed: every tool reports `constraint_type_mismatch` (`tvl-check-structural` exits 2 with `undecided`). A number is typed by its value, so `n = 2.0` is well typed.
+*   A `bool` TVAR equals only `true` or `false`, and only the values its domain lists: `domain: [true]` is the one value `true`. A boolean is not a number, also inside tuples, in `encode` and in the configuration validator. Comparing a `bool` TVAR with a number is `constraint_type_mismatch`.
+*   A number is read with at most 40 significant digits and an exponent of at most 308 in absolute value, wherever the toolchain reads one exactly (constraint text, domains, configurations, measurements). A longer number is refused with a message naming the limit.
 *   NaN and infinities are not TVL values. A domain that contains one is rejected (`structural_non_finite_domain`; `tvl-validate` reports `non_finite_domain_value`).
 *   An enum domain is a set. Repeated members collapse into one before the check; `tvl-validate` still reports them as `duplicate_domain_value`.
 *   A reversed range such as `{range: [5, 1]}` is malformed (formal semantics §2.4) and is rejected, not treated as empty. `tvl-validate` reports it as `invalid_range_domain`.
@@ -155,14 +155,14 @@ That later stage uses:
 
 ```bash
 tvl-measure-validate module.tvl.yml config.yml measurements.yml
-tvl-ci-gate module.tvl.yml incumbent.measure.yml candidate.measure.yml --json
+tvl-ci-gate module.tvl.yml incumbent.measure.yml candidate.measure.yml --config config.yml --json
 ```
 
 These tools work with measured evidence, chance constraints (limits on the rate of an undesirable event, which the evidence must support at a stated confidence; formal semantics Definition 9.8), and the `promotion_policy` comparison rule.
 
 **Keep the final evaluation independent of selection.** The gate compares one incumbent with one candidate. It cannot see how many candidates you tried or whether you chose the candidate on the same data. Choose on a tuning split, keep a separate evaluation set for the final comparison, and record how many candidates you tried. Repeated looks at the same evaluation set bias the result in the candidate's favour, and the formal semantics lists independent collection of the evidence among the assumptions behind a Promote (`formalization/tvl-formal-semantics.md`, section 9.8).
 
-**Reading the exit status of `tvl-ci-gate`.** It exits 0 only for `Promote`. It exits 2 for `Reject`, for `NoDecision`, for `Error` (a check that is undefined, such as a chance constraint with no trials: `zero_trials`; canonical `chance_outcomes` with `trials` 0 or missing are refused earlier as a schema error, while a deprecated `chance` summary with `summary.trials: 0` reaches the gate and gives `Error`), and for inputs it cannot use (bundles that are not promotion-ready, unreadable files, any error). A nonzero status alone therefore does not tell you which. With `--json`, read `decision` when it is present (for `Error`, the `error` and `codes` fields say why); when it is absent, read the `error` and `readiness_issues` fields. The exit-code table is in the error-codes reference.
+**Reading the exit status of `tvl-ci-gate`.** It exits 0 only for `Promote`. It exits 2 for `Reject`, for `NoDecision`, for `Error` (a check that is undefined, such as a chance constraint with no trials: `zero_trials`; `chance_outcomes` with `trials` 0 or missing are refused earlier as a schema error), and for inputs it cannot use (bundles that are not promotion-ready, unreadable files, any error). A nonzero status alone therefore does not tell you which. With `--json`, read `decision` when it is present (for `Error`, the `error` and `codes` fields say why); when it is absent, read `code` (`invalid_configuration`: the candidate's configuration is not valid for the module or its bundle's `config_digest` does not match; `evidence_mismatch`: a bundle's `evaluation` block does not name the module's evaluation set and snapshot), `error`, `issues` and `readiness_issues`. The `evaluation` block is the producer's declaration, not proof: the gate cannot see how the numbers were produced. The exit-code table is in the error-codes reference.
 
 **Calibration.** The reference gate cannot validate calibration certificates. `tvl-ci-gate` refuses under every strict-mode trigger of RFC 0001 section 3.6 that is visible in the module, including the composite coverage fold of RFC 0002 section 3.6: `promotion_policy.require_calibration.enabled`; a `cvar` whose `governance.require_calibration` is set; any declared `cvar` (each one has a certificate); a chance constraint in a module that has a `cvar` or a calibrated composite member; and a composite with a gate threshold, a `signal_accept` stop, an aggregate accept threshold, a cvar-valued cardinality, or an aggregate judge that references a composite with a calibrated member. A module with a chance constraint and nothing to certify still gets a decision. The RFC 0001 trigger that comes from the operational profile (a selection target) is not covered: the gate does not receive the profile, so it cannot check it. For a module requiring calibration certificates `tvl-ci-gate` reports the readiness issue `calibration_evidence_unsupported` and exits 2 without a decision. This differs from `NoDecision`: no evidence comparison ran.
 

@@ -360,6 +360,18 @@ StructClause ::= {expr: Formula}
 StructConstraints ::= StructClause*
 ```
 
+**Literals in constraints (RFC 0015, TVL 1.9).**
+- `Formula ⇒ Formula` is right-associative: `a ⇒ b ⇒ c` is `a ⇒ (b ⇒ c)`.
+- Equality is written `=` and the booleans `true` and `false`; `==`, `True` and `False` are parse errors.
+- A *bare word* is an `Ident` in value position (right of `=` or `≠`, or inside `∈ {…}`). It denotes the declared TVAR of
+  that name if one exists, else the string of that name. It is an error (`ambiguous_bare_word`) when it is both a declared
+  TVAR and a member of `𝒟⟦d⟧(E_τ)` for the left TVAR, and an error (`unknown_bare_word`) when it is neither. `true`,
+  `false`, `and`, `or`, `not` and `in` are never bare words.
+- A numeric literal has at most 40 significant digits and an exponent `e` with `|e| ≤ 308`, wherever a number is read
+  exactly. A literal outside the limits is a parse error.
+- A fractional literal compared with an `int` TVAR is a type error (T-Cmp, §4.6): the literal must have the type of the
+  variable's element type.
+
 #### Derived Constraints (Linear arithmetic over environment)
 
 ```
@@ -398,7 +410,7 @@ BandObjective ::= {
   band: {
     target: BandTarget,
     test: TOST,
-    alpha: Number
+    alpha: Number                      (* 0 < alpha < 0.5 *)
   }
 }
 
@@ -618,7 +630,13 @@ We define typing judgments of the form:
 
 ─────────────────── (T-Float)
 Γ ⊢ r : float       where r ∈ ℚ
+```
 
+A number literal is typed by its value, not by its spelling: a literal whose value is an integer
+(`2`, `2.0`, `1e1`) has both types `int` and `float`, and one whose value is not an integer (`1.5`)
+has type `float` only. (`ℤ ⊂ ℚ`.)
+
+```
 ─────────────────── (T-Bool)
 Γ ⊢ b : bool        where b ∈ {true, false}
 
@@ -666,8 +684,8 @@ elem(callable[P]) = callable[P]
 Γ ⊢ (x ≥ n) : prop
 (similarly for ≤, >, <)
 
-Γ ⊢ x : τ    elem(τ) ∈ {int, float}    a ≤ b
-────────────────────────────────────────────── (T-Interval)
+Γ ⊢ x : τ    elem(τ) ∈ {int, float}    Γ ⊢ a : elem(τ)    Γ ⊢ b : elem(τ)    a ≤ b
+─────────────────────────────────────────────────────────────────────────── (T-Interval)
 Γ ⊢ (a ≤ x ≤ b) : prop
 
 Γ ⊢ x : τ    Γ ⊢ y : τ'    elem(τ) = elem(τ')
@@ -876,12 +894,13 @@ derived constraints are evaluated directly against `E_τ` and never pass through
 SMT encoding of §8.
 
 **Remark 5.1 (Reference evaluation of derived constraints)**. The definitions above are exact
-over ℚ. The reference implementation (`python/tvl/operational.py`) folds the numeric constants of
-`e` into the bound `n`, evaluates `Σ kᵢ · E_τ(xᵢ)` in IEEE-754 double precision, and compares it
-with the folded bound with no tolerance; for `<` it reports a violation iff the sum is `≥` the
-bound, and for `>` iff the sum is `≤` the bound. Where rounding moves a value onto or across the
-bound, the floating-point result can differ from the exact denotation; this applies to every
-derived operator, strict or not, and to `=` most of all.
+over ℚ, and so is the reference implementation (`python/tvl/operational.py`): it reads every number
+of `e` exactly from its text, folds the numeric constants of `e` into the bound `n`, evaluates
+`Σ kᵢ · E_τ(xᵢ)` over `ℚ` and compares it with the folded bound with no tolerance. An integer
+context value is exact; a float context value is read from its shortest round-trip decimal text
+(the YAML reader keeps only the binary64 value, not the source text). The number limits of RFC 0015
+§2.7 (40 significant digits, normalised exponent at most 308) apply to the context values too;
+a value outside them, a string, a bool, `null`, NaN and infinity are not numbers.
 
 ---
 
@@ -1231,8 +1250,9 @@ Given `m ⊨ encode(Δ, φ, P, idx)`, including its domain assertions, let `c = 
 **Corollary 8.1 (Satisfiability Preservation)**.
 Under the preconditions of Theorem 8.1:
 ```
-(∃c ∈ Config: ⟦φ⟧(c) = true) ⟺ SAT(encode(φ))
+(∃c ∈ Config: ⟦φ⟧(c) = true) ⟺ SAT(encode(Δ, φ, P, idx))
 ```
+where `encode(Δ, φ, P, idx)` includes the domain assertions of §8.3, so a model outside the declared domains does not count. The encoded formula alone, without those assertions, can be satisfiable when no configuration satisfies `φ`.
 
 ### 8.9 Encoding Completeness
 
@@ -1317,7 +1337,7 @@ Promotion requires:
 ### 9.5 Banded Objectives (TOST: Two One-Sided Tests)
 
 **Definition 9.6 (TOST Equivalence)**.
-For banded objective with target `[L, U]` and significance `α`:
+For banded objective with target `[L, U]` and significance `α`, where `0 < α < 0.5` (at `α ≥ 0.5` a mean exactly on an edge, whose one-sided p-value is `0.5`, would meet the rule, and the `1 − 2α` confidence level would not be positive):
 
 ```
 TOST_pass(μ̂, s, n, [L,U], α) ⟺
@@ -1376,7 +1396,7 @@ For `k = n`, the upper bound is 1 by convention.
 
 **Precondition**: n ≥ 1. If n = 0 (no trials), the chance constraint check is undefined; implementations MUST report an error.
 
-The measurement schema (`spec/grammar/tvl-measurement.schema.json`) requires `trials` on every `chance_outcomes` entry with minimum 1, so a canonical bundle with zero or missing trials is refused at load with a schema error before any gate runs. The gate's own `zero_trials` error is reached when it is called on counts that did not pass through that check: a bundle handed to the gate directly (`python/tvl/promotion.py`), or a deprecated top-level `chance` summary converted to counts from `summary.trials`, which the schema does not constrain.
+The measurement schema (`spec/grammar/tvl-measurement.schema.json`) requires `trials` on every `chance_outcomes` entry with minimum 1, so a canonical bundle with zero or missing trials is refused at load with a schema error before any gate runs. The gate's own `zero_trials` error is reached when it is called on counts that did not pass through that check: a bundle handed to the gate directly (`python/tvl/promotion.py`).
 
 **Edge case (k = 0)**: Zero observed violations can pass only when the one-sided upper bound for `n` trials is at or below `θ`; zero observed violations alone is not sufficient.
 
@@ -1436,7 +1456,8 @@ Acceptable(c, Y_c, M) does not reference c_inc or Y_inc
 ### 9.7 Complete Promotion Predicate
 
 **Definition 9.11 (Promotion Decision)**.
-Given incumbent `c_inc` with evaluation `Y_inc` and candidate `c_cand` with evaluation `Y_cand`:
+Given a module `M`, incumbent `c_inc` with evaluation `Y_inc` and candidate `c_cand` with evaluation `Y_cand`, each
+evaluation carried by a measurement bundle `B_inc`, `B_cand`:
 
 ```
 Promote(c_cand, c_inc, Y_cand, Y_inc, M) ⟺
@@ -1446,24 +1467,42 @@ Promote(c_cand, c_inc, Y_cand, Y_inc, M) ⟺
 ```
 
 Where:
-- `Valid(c, M)` = domain membership ∧ structural feasibility ∧ operational preconditions (§6)
+- `Valid(c, M)` = domain membership ∧ structural feasibility ∧ operational preconditions (§6.3, Definition 6.4); exploration
+  budgets are not part of it; every check that cannot be evaluated counts as a failure
 - `Acceptable(c, Y_c, M)` = chance constraint ∧ band objective satisfaction (Definition 9.10)
 - `StatDominates` = statistical ε-Pareto dominance per §9.4
 
-**Decision Logic**:
+**Definition 9.11a (Evidence binding)**. Let `Evid(M)` be the declared evaluation set of `M` (`evaluation_set.holdout`
+when declared, else `evaluation_set`), with its `dataset` and, when declared, its `seed` and `digest`, and let
+`snap(M)` be `environment.snapshot_id`. A bundle `B` is *bound* to `M`, written `Bound(B, M)`, iff its `evaluation`
+block gives `dataset` and `snapshot_id` equal to those of `M`, and `seed` and `digest` equal to those of `Evid(M)` for each
+that `Evid(M)` declares. `Digest(c)` is the SHA-256 of the canonical JSON of the assignments of `c`; `B_cand` is
+*bound to c_cand* iff `B_cand.evaluation.config_digest = Digest(c_cand)`. `Bound` is a check of a declaration made by the
+producer of the bundle. It is not a proof that `Y` was measured on that set or that configuration.
+
+**Decision Logic.** The checks run in this order. The first failing check decides, and later checks do not run.
 ```
-if ¬Valid(c_cand, M):
-    return Error("invalid configuration")
-if any chance constraint fails or any BandHardFail holds:
-    return Reject("acceptability check failed")
-if any adjusted inferiority test rejects its null:
-    return Reject("regression beyond the allowed margin demonstrated")
-if any band is not BandPass:
-    return NoDecision("band acceptability not established")
-if StatDominates(c_cand, c_inc, Y_cand, Y_inc, M):
-    return Promote
-return NoDecision("insufficient evidence")
+1. if a bundle, the configuration or the module is not well formed:        no decision (schema error)
+2. if ¬Valid(c_cand, M) or B_cand is not bound to c_cand:                   Error("invalid configuration")
+3. if ¬Bound(B_inc, M) or ¬Bound(B_cand, M):                                no decision (evidence mismatch)
+4. if the evidence is not ready (a form the gate cannot use, or an arm
+   in a different form from the other arm):                                 no decision (readiness issues)
+5. statistics:
+   if any check is undefined (a chance constraint with no trials):          Error
+   if any chance constraint fails or any BandHardFail holds:                Reject("acceptability check failed")
+   if any adjusted inferiority test rejects its null:                       Reject("regression beyond the allowed margin demonstrated")
+   if any band is not BandPass:                                             NoDecision("band acceptability not established")
+   if StatDominates(c_cand, c_inc, Y_cand, Y_inc, M):                       Promote
+   otherwise:                                                               NoDecision("insufficient evidence")
 ```
+Step 2 is the `Error("invalid configuration")` of the definition; the gate reports it with code `invalid_configuration`.
+A failure in steps 1 to 4 is not a `Reject`: no statistic was computed. Within step 5, `Error` wins over `Reject`, `Reject`
+over `NoDecision`, and `NoDecision` over `Promote`. The gate contract is `spec/promotion-gate-io.md` §1.4; the two texts state the
+same order. RFC 0015 gives the codes.
+
+**Evidence form.** An objective's evidence is exactly one of a non-empty list of finite samples, or a finite mean, a finite
+standard deviation `≥ 0` and an integer count `n ≥ 2`. Both arms of one objective use the same form. A single sample has
+no variance: a standard objective with one sample is `inconclusive`, and a band with one sample cannot pass (§9.5).
 
 ### 9.8 Promotion Correctness
 
@@ -1525,7 +1564,7 @@ For a TVL implementation to be **conformant**, it must satisfy:
 ### 10.2 Type Checker Requirements
 
 1. Implement all typing rules from §4 (including `elem()` for enum comparisons)
-2. Report `constraint_type_mismatch` when a comparand's type does not match the TVAR, and `constraint_operator_type_mismatch` when the operator is not allowed for the TVAR's type
+2. Report `constraint_type_mismatch` when a comparand's type does not match the TVAR, or the operator is not allowed for the TVAR's type (one code; `constraint_operator_type_mismatch` is retired)
 3. Report `undeclared_tvar` for undefined references
 
 ### 10.3 Constraint Validator Requirements
@@ -1564,6 +1603,13 @@ An implementation MAY use the informative SMT encoding in §8, another solver en
 3. Apply the configured multiple-testing adjustment separately to the superiority and inferiority p-value families as specified in §9.8
 4. Verify evaluation results include sample size for proper degrees-of-freedom (df) calculation
 5. Distinguish demonstrated failure (`Reject`) from insufficient evidence (`NoDecision`)
+6. Check `Valid(c_cand, M)` and the binding of the candidate bundle to `c_cand` before any statistic, and report a failure as
+   `invalid_configuration` (Definition 9.11); a gate that is not given the candidate's configuration MUST NOT return `Promote`
+7. Check `Bound(B, M)` for both bundles (Definition 9.11a) and report a failure as `evidence_mismatch`; document that the
+   check compares declarations
+8. Read each objective's evidence in one form, the same function for readiness and for the decision; never read a statistic
+   that is not part of that form
+9. Run the checks in the order of Definition 9.11 and let the first failing step decide
 
 ### 10.6 Runtime Monitor Requirements
 
@@ -1585,7 +1631,7 @@ An evaluator claiming to implement a TVL 1.3 evaluator profile MUST meet the con
 
 ### 11.1 Mechanization
 
-The Lean 4 proof tree in `proofs/` already mechanizes, for the core subset of §1.4, Theorem 4.1 (`type_soundness`), a formula-level form of Theorem 8.1 and Corollary 8.1 (`smt_encoding_soundness`, `satisfiability_preservation`: values and thresholds are taken as already scaled, and the §8.3 domain assertions are not modelled) and Lemma 9.2 (`normalized_diff_composition`). See `proofs/PROOF_SUMMARY.md` for the exact statements and their preconditions. The Lean atoms are `=`, `≠`, `≥`, `≤` and `∈` over non-tuple TVARs. Remaining areas:
+The Lean 4 proof tree in `proofs/` already mechanizes, for the core subset of §1.4, Theorem 4.1 (`type_soundness`), a formula-level form of Theorem 8.1 and Corollary 8.1 (`smt_encoding_soundness`, `satisfiability_preservation`). These are conditional: they assume a typing context Γ, a formula well typed under Γ, and a decoder that is well formed relative to Γ (its equality correspondence compares a decoded value only with constants of the variable's own type). Values and thresholds are taken as already scaled; precision alignment (precondition 1 of Theorem 8.1) and Lemma 8.1 are not used or proved; and the §8.3 domain assertions are not SMT formulas in Lean: for `satisfiability_preservation` they appear as the hypotheses that the configuration and the SMT model take values in the declared domains on every variable occurring in the formula. An earlier form of the decoder hypothesis could not be met by any decoder, which made both theorems vacuous; `proofs/TVL/SMTWitness.lean` now builds a decoder for a module with boolean, integer, float-grid and enum variables, proves it meets the hypotheses, and applies both theorems to it. The Lean statements concern the Lean model of the encoder, not the Python encoder and Lemma 9.2 (`normalized_diff_composition`). See `proofs/PROOF_SUMMARY.md` for the exact statements and their preconditions. The Lean atoms are `=`, `≠`, `≥`, `≤` and `∈` over non-tuple TVARs. Remaining areas:
 
 1. **Decidability** (Theorems 7.1–7.4)
 2. **The atoms and types the Lean model omits**: strict comparisons, intervals, TVAR-to-TVAR equality and tuple atoms
@@ -1831,12 +1877,14 @@ More generally the same bound requires a finite predesignated family with `∑_w
 Let `D₁₂` be the existing §9.7 decision on `erase(M)` and valid legacy evidence. Set `J(MET)=pass`, `J(BREACHED)=Reject`, `J(UNKNOWN(r))=NoDecision(r)`. After preserving validation errors, define
 
 ```
-D₁₃ = Reject       if D₁₂=Reject or any promotion monitor maps to Reject
-    = NoDecision   otherwise, if D₁₂=NoDecision or any maps to NoDecision
+D₁₃ = Reject       if D₁₂=Reject or any blocking promotion monitor maps to Reject
+    = NoDecision   otherwise, if D₁₂=NoDecision or any blocking one maps to NoDecision
     = D₁₂          otherwise.
 
-Promote₁₃ ⟺ Promote₁₂ ∧ ∀μ ∈ PromotionMonitors(M), verdict_μ=MET.
+Promote₁₃ ⟺ Promote₁₂ ∧ ∀μ ∈ PromotionMonitors(M) that blocks promotion, verdict_μ=MET.
 ```
+
+A promotion monitor of a requirement with `blocks_promotion=false` is evaluated and reported but is not one of the monitors in these two joins (the gate extensions below state this).
 
 Thus any rejection dominates any inconclusive monitor. Passing all monitors does not turn an existing `NoDecision` into promotion. A module without promotion monitors has exactly §9.7's meaning. Chance constraints retain Definition 9.8 and their existing failure behavior; no chance constraint is deleted or silently replaced by a monitor on the same quantity (`chance_constraint_shadowed` is a warning). Promotion monitors are acceptability evidence, not additions to the objective vector or the dominance relation.
 
@@ -2014,6 +2062,8 @@ For compatible entries the coordinate orders are:
 | `within_hours` | `T_A ≤ T_B` | minimum |
 | `max_stale_windows` | `L_A ≤ L_B` | minimum |
 
+The orders on `min_samples` and `max_unresolved_fraction` apply to monitors that no organisation floor matches. On a monitor matched by a floor, each of the two must equal the floor's value after defaults; a different value is `floor_min_samples_mismatch` or `floor_max_unresolved_fraction_mismatch` (RFC 0015 section 2.5). With another value, an evaluator could answer `UNKNOWN` for a window in which the floor alone reports a breach.
+
 For responses, A must retain every base rule of B under the same `rule.id`, trigger, action, target, fallback, rate floor, and `on_check_error`; approval cannot weaken, repeat bounds cannot widen, and on `optimize` rules `deploy` cannot widen: it is ordered `never` stricter than `if_promoted`, with absent normalized to `never`. Standing grants are not TVL declarations, so refinement never compares them. On `notify` rules, severity is a coordinate ordered `info < warning < critical`, with absent severity normalized to `critical` before comparison (RFC §4.6). Require `severity_A ≥ severity_B`; lowering is rejected after default filling, including when either side omits severity. Non-`notify` rules have no severity coordinate. Additional rules must themselves be well-formed. `repeat_after_hours` is immutable in this revision; a retained `max_repeats` may only decrease, and no repeat is added to a rule that had none. An omitted mandatory base rule is not an empty or more permissive override. Equal names with different immutable fields fail composition rather than creating parallel conflicting definitions.
 
 **Definition 12.27 (Partial composition)**. On compatible coordinates the raw meet `A ⊓ B` takes the table's bounds, unions declarations/rules by canonical identity, takes the stronger required approval, takes `never` as the `deploy` of each compatible retained `optimize` rule unless both sides have `if_promoted`, takes the maximum normalized severity on each compatible retained `notify` rule, and takes the smaller `max_repeats` of each compatible retained rule. Cross-namespace/effective-key collisions are rejected. The raw meet is the greatest lower bound in this product order, before feasibility validation:
@@ -2079,9 +2129,9 @@ Write `X ≤st Y` for first-order stochastic domination on natural counts: `∀j
 
 1. **Theorem 12.1 — `conservative_extension` (claimed)**. For every well-formed TVL 1.2 semantic module `M₁₂`, embed it with empty runtime blocks as `ι(M₁₂)`. For every valid legacy evidence bundle `Y`, `D₁₃(ι(M₁₂),Y)=D₁₂(M₁₂,Y)`, and its runtime declarations are empty. More generally, if `PromotionMonitors(M)=∅`, the legacy component of `⟦M⟧₁.₃` equals `⟦erase(M)⟧₁.₂` on every such `Y`.
 
-2. **Theorem 12.2 — `structural_projection` (claimed)**. For every `WF_rt(M)`, environment `E_τ`, configuration `c`, and admissible §8 encoding parameters `(P,idx)`, the TVAR context, configuration domain, `F^str(c,·)`, `F^op(E_τ,·)`, and structural encoding of `M` are identical to those of `erase(M)`. Runtime names do not occur in `Γ` or generated structural variables.
+2. **Theorem 12.2 — `structural_projection` (claimed)**. For every `WF_rt(M)`, environment `E_τ`, configuration `c`, and admissible §8 encoding parameters `(P,idx)`, the TVAR context, configuration domain, `F^str(c,·)`, `F^op(E_τ,·)`, and structural encoding of `M` are identical to those of `erase(M)`. Runtime names do not occur in `Γ` or generated structural variables. **Lean proves only** (`structural_projection`) identities between the stored legacy fields of an extended module and their projection, by construction; it does not relate source-level extended-module semantics to erasure, and the sentence on runtime names is a paper obligation that `proofs/` neither models nor proves (`proofs/PROOF_SUMMARY.md`, `structural_projection` row).
 
-3. **Theorem 12.3 — `promotion_refinement`, `join_promote_iff`, `join_empty` (claimed)**. For the join of Definition 12.15: `Promote₁₃ ⟺ Promote₁₂ ∧ ∀μ, verdict_μ=MET`; if `D₁₂=Reject` or some monitor maps to `Reject` then `D₁₃=Reject`; with no promotion monitors `D₁₃=D₁₂`. The statement is about the join over supplied verdicts, not about how a verdict was computed.
+3. **Theorem 12.3 — `promotion_refinement`, `join_promote_iff`, `join_empty` (claimed)**. For the join of Definition 12.15: `Promote₁₃ ⟺ Promote₁₂ ∧ ∀μ, verdict_μ=MET`; if `D₁₂=Reject` or some monitor maps to `Reject` then `D₁₃=Reject` unless `D₁₂=Error`, which is preserved and takes precedence (Lean: `reject_dominates`, true because `joinMonitors` is defined to test `error` first, then rejection; it is a property of the definition of the join, not an independent result); with no promotion monitors `D₁₃=D₁₂`. The statement is about the join over supplied verdicts, not about how a verdict was computed.
 
 4. **Theorem 12.4 — `tail_mono_p` (claimed, exact binomial model)**. For `0≤p≤q≤1` and `0≤j≤N`, `T⁺(N,p,j)≤T⁺(N,q,j)` and `T⁻(N,q,j)≤T⁻(N,p,j)`. For `j≤j'≤N`, `T⁺(N,p,j')≤T⁺(N,p,j)` and `T⁻(N,p,j)≤T⁻(N,p,j')`. These are statements about exact finite sums, not computed beta quantiles.
 
@@ -2715,6 +2765,19 @@ Apart from `zero_trials`, the names in this table label formal conditions; they 
 | `¬StatDominates(c_cand, c_inc, ...)` | `insufficient_dominance` |
 | `n = 0` in chance constraint | `zero_trials` |
 | `n < 2` in objective evaluation | `insufficient_samples` |
+
+The following codes are emitted by the gate and the tools (RFC 0015; `spec/promotion-gate-io.md` §8):
+
+| Formal Property Violated | Code |
+|--------------------------|------|
+| `¬Valid(c_cand, M)` | `invalid_configuration`, with issue codes such as `domain_violation`, `constraint_failed`, `configuration_unevaluable` |
+| `B_cand` not bound to `c_cand` | `invalid_configuration`, issue `config_digest_missing` or `config_digest_mismatch` |
+| `¬Bound(B, M)` | `evidence_mismatch` |
+| arms of one objective in different forms | `mixed_evidence_form` |
+| `paired: true` without equal-length samples on both arms | `paired_evidence_invalid` |
+| bare word that is a TVAR and a domain member | `ambiguous_bare_word` |
+| bare word that is neither | `unknown_bare_word` |
+| `min_samples` of a floor-matched monitor differs from the floor | `floor_min_samples_mismatch` |
 
 ### B.3 Formal Verification Scope Warnings
 

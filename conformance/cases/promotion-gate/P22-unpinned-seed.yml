@@ -1,0 +1,16 @@
+case_format: tvl-gate-case/1
+id: P22
+description: 'the module pins no seed: the candidate''s seed is not compared'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    evaluation_set:
+      holdout:
+        seed: null
+  candidate.bundle.yml:
+    evaluation:
+      seed: 99
+expected:
+  exit_code: 0
+  decision: Promote

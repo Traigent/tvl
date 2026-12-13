@@ -149,8 +149,8 @@ class IntTypeTests(unittest.TestCase):
         issues = [i for i in lint_module(doc) if i["code"] == "constraint_type_mismatch"]
         self.assertEqual(len(issues), 1)
         message = issues[0]["message"]
-        self.assertIn("Fractional literal 1.5", message)
-        self.assertIn("int TVAR 'n'", message)
+        self.assertIn("the number 1.5", message)
+        self.assertIn("'n' (int)", message)
         self.assertNotIn("Expected numeric literal", message)
 
     def test_int_range_constraint(self) -> None:
@@ -221,7 +221,7 @@ class EnumTypeTests(unittest.TestCase):
         self.assertNotIn("invalid_type", codes)
 
     def test_enum_empty_domain_error(self) -> None:
-        """Empty enum domain produces hard error (E1002)."""
+        """Empty enum domain produces hard error (`empty_domain`)."""
         doc = _base_module()
         doc["tvars"] = [
             {"name": "model", "type": "enum[str]", "domain": []},

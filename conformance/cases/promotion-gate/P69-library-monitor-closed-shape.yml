@@ -1,0 +1,46 @@
+case_format: tvl-gate-case/1
+id: P69
+description: 'library: a promotion monitor outcome has one closed shape per requirement kind; a key outside it is malformed'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+kind: library
+calls:
+- changes:
+    module.tvl.yml: &monitor_module
+      tvl_version: '1.8'
+      requirements:
+      - name: R6
+        kind: aggregate_bound
+        metric: cost
+        bound: '2.0'
+        direction: at_most
+      monitors:
+      - name: R6_gate
+        requirement: R6
+        phase: promotion
+    candidate.bundle.yml:
+      monitor_outcomes:
+        R6_gate:
+          n: 40
+          sum: '1.9'
+          complete: true
+          u: 1
+  issue_code: missing_monitor_counts
+- changes:
+    module.tvl.yml: *monitor_module
+    incumbent.bundle.yml:
+      monitor_outcomes:
+        R6_gate:
+          n: 40
+          sum: '1.9'
+          complete: true
+          k: 0
+    candidate.bundle.yml:
+      monitor_outcomes:
+        R6_gate:
+          n: 40
+          sum: '1.9'
+          complete: true
+  issue_code: missing_monitor_counts
+expected:
+  raises: SchemaError

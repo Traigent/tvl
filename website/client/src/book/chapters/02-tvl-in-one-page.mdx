@@ -98,14 +98,15 @@ Each checker answers a different question about the same file (<Ref to="language
 A module on its own changes nothing. On the way to production it meets three more things.
 
 <Mermaid
-  alt="Flow from top to bottom. You write the module. Your optimizer proposes a candidate configuration. Your evaluator measures it, producing the candidate's evidence bundle. The tvl-ci-gate tool decides, taking the module, that bundle and the incumbent's evidence bundle as its three inputs. Your deployment then acts on the decision."
-  caption="Figure 2.1. The life of a spec, and who does each step. A module allows designs. You propose one design as a candidate. Running it on the evaluation set gives an evidence bundle. The promotion decision compares the candidate's bundle with the incumbent's under the module's promotion policy, and says whether the evidence supports replacing the incumbent. Your own deployment process performs any replacement."
+  alt="Flow from top to bottom. You write the module. Your optimizer proposes a candidate configuration. Your evaluator measures it, producing the candidate's evidence bundle. The tvl-ci-gate tool decides, taking the module, the incumbent's evidence bundle, the candidate's evidence bundle and the candidate configuration. Your deployment then acts on the decision."
+  caption="Figure 2.1. The life of a spec, and who does each step. A module allows designs. You propose one design as a candidate. Running it on the evaluation set gives an evidence bundle. The promotion decision first checks that the candidate configuration is valid for the module, then compares the candidate's bundle with the incumbent's under the module's promotion policy, and says whether the evidence supports replacing the incumbent. Your own deployment process performs any replacement."
   chart={`%%{init: {"flowchart": {"rankSpacing": 26, "nodeSpacing": 40, "padding": 6}}}%%
 flowchart TD
   W([You]) -->|"you write"| M[Module]
   M -->|"your optimizer proposes"| C[Candidate<br/>configuration]
   C -->|"your evaluator measures"| E[Candidate<br/>evidence bundle]
   E -->|"tvl-ci-gate decides"| D[Promotion<br/>decision]
+  C -->|"the gate checks it is valid"| D
   I[Incumbent<br/>evidence bundle] --> D
   D -->|"your deployment acts"| P([Deployment])`}
 />
@@ -131,7 +132,7 @@ Configuration validation failed:
 [constraint #0] constraint_failed: Structural constraint violated
 ```
 
-An <Term id="evidence-bundle">evidence bundle</Term> records measurements for a configuration and identifies its module and configuration. For each objective, it supplies raw samples or a mean, standard deviation and sample size. For each declared chance constraint, a limit on how often something may go wrong (<ChapterLink n={6} />), it supplies violation and trial counts (<Ref to="promotion-evidence" section="“Canonical measurement bundle”">promotion evidence contract</Ref>).
+An <Term id="evidence-bundle">evidence bundle</Term> records measurements for a configuration and identifies its module and configuration. It also carries an `evaluation` block that names the evaluation set, the environment snapshot and the configuration measured. The block is the evaluator's declaration: the gate checks that it names the evaluation the module pins, and cannot check that the numbers are true. For each objective, it supplies raw samples or a mean, standard deviation and sample size. For each declared chance constraint, a limit on how often something may go wrong (<ChapterLink n={6} />), it supplies violation and trial counts (<Ref to="promotion-evidence" section="“Canonical measurement bundle”">promotion evidence contract</Ref>).
 
 The support bot declares no chance constraints yet, so this preview for the medium-2 candidate holds only objective values:
 

@@ -1,0 +1,14 @@
+id: K13
+description: "model = and is a parse error: a reserved word is never a bare word"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: model, type: "enum[str]", domain: [small, large]}
+structural:
+  - "model = and"
+expect:
+  structural: {exit: 2, status: error, code: invalid_structural_expression}
+  validate: {error_codes: [invalid_structural_expression]}
+  configs:
+    - assignments: {model: small}
+      ok: false
+      codes: [invalid_structural_expression]

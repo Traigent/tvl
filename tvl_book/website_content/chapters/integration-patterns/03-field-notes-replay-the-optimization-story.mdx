@@ -34,6 +34,9 @@ presets to see how the read-outs trade off as conditions change.
 <ConceptCallout title="CI Recipe" tone="integration">
 
 ```bash
+# Stop at the first failing command.
+set -euo pipefail
+
 # 1. Validate the spec
 tvl-validate path/to/spec.tvl.yml
 
@@ -46,8 +49,8 @@ triagent optimize --spec path/to/spec.tvl.yml --output results/
 # 4. Validate promotion candidate
 tvl-measure-validate path/to/spec.tvl.yml results/config.yml results/measurements.yml
 
-# 5. Run promotion gate (compare incumbent vs candidate)
-tvl-ci-gate path/to/spec.tvl.yml results/incumbent.yml results/candidate.yml --json
+# 5. Run promotion gate (compare incumbent vs candidate; exits 0 only on Promote)
+tvl-ci-gate path/to/spec.tvl.yml results/incumbent.yml results/candidate.yml --config results/config.yml --json
 
 # 6. Data quality check (illustrative: DVL is an external CLI, not part of this repository)
 dvl validate suites/faq-orientation.json

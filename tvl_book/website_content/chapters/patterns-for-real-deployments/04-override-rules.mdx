@@ -2,8 +2,8 @@
 id: chapter-04-override-rules
 slug: override-rules
 title: Override Rules
-summary: tvl-compose enforces safe narrowing so overlays can tighten risk without
-  silently widening the contract.
+summary: tvl-compose checks a fixed list of narrowing rules on overlays; it does not
+  prove an overlay cannot loosen the contract.
 chapter: patterns-for-real-deployments
 estimated_minutes: 5
 interactive: false
@@ -16,16 +16,18 @@ opal_bridge: false
 
 | Override Type | Allowed | Not Allowed | Checked only when |
 |--------------|---------|-------------|-------------------|
-| Enum domain | Remove values | Add new values | both base and overlay domains are plain lists (a `set:` wrapper or a change of domain shape is not checked) |
+| Enum domain | Remove values | Add new values | both base and overlay domains are finite sets, as a plain list or a `set:` mapping in any combination (a change of domain shape is not checked) |
 | Numeric range | Narrow bounds | Widen bounds | both domains are mappings with `range` |
 | Budget | Decrease | Increase beyond base | the key (`max_trials`, `max_spend_usd` or `max_wallclock_s`) is present in both; removing a budget is not checked |
+| Chance constraint | Lower `threshold`, raise `confidence` | Drop it, or loosen either value | the named constraint is in the base |
+| Objective | Keep it | Drop it, flip its direction, widen a band | the objective is in the base |
 
 <ConceptCallout title="Current Validation Scope" tone="info">
 
-The current implementation validates enum narrowing, range narrowing, and budget decreases. It also
+The current implementation validates enum and range narrowing, budget decreases, chance constraints and objectives. It also
 rejects an overlay that drops a structural or derived clause of the base, unless the overlay restates
-it, replaces it with a strictly tighter bound on the same symbol, or declares a waiver with a reason
+it, or (for a derived clause) replaces it with a strictly tighter bound on the same symbol, or declares a waiver with a reason
 under `_tvl_overlay.waives`. A waiver records a human decision; it does not prove the clause was
-vacuous. (A clause is vacuous when it can no longer restrict anything. For example, narrowing a range can make the `when` condition of an implication impossible, so the rule never applies.) Resolution changes are merged without validation, so keep them to safe narrowing.
+vacuous. (A clause is vacuous when it can no longer restrict anything. For example, narrowing a range can make the `when` condition of an implication impossible, so the rule never applies.) Resolution changes are merged without validation, as are `alpha`, `adjust`, `min_effect`, the dataset and seed, so review those by hand and keep resolution changes to narrowing.
 
 </ConceptCallout>

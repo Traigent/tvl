@@ -1,8 +1,8 @@
 {
   "ok": true,
   "promotion_ready": true,
-  "warnings": [],
   "promotion_readiness": [],
+  "candidate_issues": [],
   "structural": {
     "ok": true,
     "domains": [],

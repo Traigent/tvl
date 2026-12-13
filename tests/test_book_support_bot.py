@@ -35,7 +35,7 @@ import run_scenario as rs  # noqa: E402
 
 SEEDS = [0, 1, 2, 3, 4]
 GATE_EXIT = {"Promote": 0, "Reject": 2, "NoDecision": 2}
-BUNDLE_TOP_LEVEL = {"bundle_id", "config_id", "module_id", "objective_values", "chance_outcomes", "summary"}
+BUNDLE_TOP_LEVEL = {"bundle_id", "config_id", "module_id", "evaluation", "objective_values", "chance_outcomes"}
 
 
 def _yaml(path: Path) -> dict:
@@ -97,9 +97,10 @@ def test_scenario_ends_in_the_expected_gate_decision(name: str, seed: int, tmp_p
         bundle = _yaml(out / f"{role}.synthetic.measure.yml")
         assert set(bundle) <= BUNDLE_TOP_LEVEL
         assert bundle["module_id"] == "book.support_bot"
-        assert bundle["summary"]["synthetic"] is True
+        assert "summary" not in bundle
+        assert (out / f"{role}.synthetic.measure.yml").read_text().startswith("# SYNTHETIC")
         assert set(bundle["objective_values"]) == {"resolution_rate", "cost_per_ticket_usd", "reply_tokens"}
-        n = bundle["summary"]["n_tickets"]
+        n = len(bundle["objective_values"]["resolution_rate"]["samples"])
         assert all(len(o["samples"]) == n for o in bundle["objective_values"].values())
 
     if name == "band-fail":
@@ -116,7 +117,7 @@ def test_scenario_ends_in_the_expected_gate_decision(name: str, seed: int, tmp_p
     else:
         c = chance["reply_latency_slo"]
         bundle = _yaml(out / "candidate.synthetic.measure.yml")
-        n = bundle["summary"]["n_tickets"]
+        n = len(bundle["objective_values"]["resolution_rate"]["samples"])
         # Exactly the contract's shape: violations and trials, one trial per ticket.
         assert bundle["chance_outcomes"] == {"reply_latency_slo": {"violations": c["violations"], "trials": n}}
         assert (c["threshold"], c["confidence"]) == (0.05, 0.95)
@@ -294,3 +295,25 @@ def test_ci_example_deploys_only_after_the_gate_job() -> None:
     assert deploy["if"] == "github.event_name == 'push'"
     triggers = workflow.get("on", workflow.get(True))  # PyYAML reads the key `on` as True
     assert set(triggers) == {"pull_request", "push"}
+
+
+def test_bundles_declare_the_modules_evaluation_set_and_the_configuration_measured(tmp_path) -> None:
+    """The evaluation block is copied from the module, and config_digest is the digest of the measured configuration."""
+    from tvl.configuration import config_digest
+
+    module = _yaml(rs.MODULE)
+    result = rs.run_scenario("promote", 0, tmp_path, verbose=False)
+    for role, cfg_name in (("incumbent", "incumbent.yml"), ("candidate", "promote-candidate.yml")):
+        bundle = _yaml(result["out"] / f"{role}.synthetic.measure.yml")
+        block = bundle["evaluation"]
+        assert block["dataset"] == module["evaluation_set"]["dataset"]
+        assert block["snapshot_id"] == module["environment"]["snapshot_id"]
+        assert block["config_digest"] == config_digest(_yaml(PROJECT / "configs" / cfg_name))
+
+
+def test_evaluation_on_another_split_is_refused_by_the_gate(tmp_path) -> None:
+    """A bundle evaluated on the tuning split names another dataset, so the gate refuses it as evidence."""
+    module = _yaml(rs.MODULE)
+    config = _yaml(PROJECT / "configs" / "promote-candidate.yml")
+    block = ev.evaluation_block(module, config, "tune")
+    assert block["dataset"] != module["evaluation_set"]["dataset"]

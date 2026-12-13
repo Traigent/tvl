@@ -1,0 +1,27 @@
+case_format: tvl-gate-case/1
+id: P65
+description: a number whose exact text is not the value its JSON form gives (0.100000000000000001 writes as 0.1) is refused, so two settings never share a digest
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  module.tvl.yml:
+    tvars:
+    - name: model
+      type: enum[str]
+      domain: [small, large]
+    - name: retries
+      type: int
+      domain: {range: [0, 5]}
+    - name: x
+      type: float
+      domain: {range: [0.1, 0.100000000000000001], resolution: 1.0e-18}
+  candidate.config.yml:
+    assignments:
+      x: 0.100000000000000001
+expected:
+  exit_code: 2
+  absent:
+  - decision
+  issues:
+  - code: assignment_number_inexact
+    path: assignments.x

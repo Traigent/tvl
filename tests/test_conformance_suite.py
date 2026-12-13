@@ -99,3 +99,22 @@ def test_runtime_fixture_checker():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module.main() == 0
+
+
+GATE_CASES_DIR = CASES / "promotion-gate"
+GATE_CASE_PATHS = sorted(GATE_CASES_DIR.glob("*.yml"))
+
+
+def test_gate_cases_cover_rfc_0015_section_5():
+    """P01 to P71 are all present, once each (P01 to P40 are RFC 0015 section 5; P41 onward extend 2.2 to 2.4)."""
+    names = [path.name.split("-", 1)[0] for path in GATE_CASE_PATHS]
+    assert names == [f"P{number:02d}" for number in range(1, 72)]
+
+
+@pytest.mark.skipif(not SCIPY_AVAILABLE, reason="scipy not available")
+@pytest.mark.parametrize("case_path", GATE_CASE_PATHS, ids=lambda path: path.stem)
+def test_promotion_gate_case(case_path):
+    from tvl.runtime_conformance import run_gate_case
+    from tvl.yaml_safe import safe_load
+
+    run_gate_case(safe_load(case_path.read_text(encoding="utf-8")), case_path=case_path)

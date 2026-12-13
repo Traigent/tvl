@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 Issue = Dict[str, Any]
 Row = Dict[str, Any]
 
-REALIZATION_VERSION = "1.8"
+REALIZATION_VERSIONS = frozenset({"1.8", "1.9"})  # 1.8 constructs hold for 1.9 as well
 PARTS = ("implementation", "checker", "examples")
 STATES = ("realized", "not_realized", "too_few_examples", "-")
 REPORT_COLUMNS = (
@@ -41,9 +41,9 @@ REPORT_COLUMNS = (
     "missing_part",
 )
 
-_RUNTIME_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_CODE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
-_DATASET_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,256}$")
+_RUNTIME_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+_CODE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
+_DATASET_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,256}\Z")
 _CODE_IDENT_MAX = 128
 _REALIZATION_KEYS = {"name", "requirement", "status", "implementation", "checker", "examples"}
 
@@ -241,9 +241,9 @@ def analyze_realizations(doc: Dict[str, Any]) -> RealizationAnalysis:
     """Compute rows, diagnostics and notes for a module (RFC 0013 2.5, 2.6).
 
     The realized rule and every realization diagnostic apply only to a module that declares
-    ``tvl_version: "1.8"``. For any other module the rows are listed with state ``-``.
+    ``tvl_version: "1.8"`` or later (1.9 included). For any other module the rows are listed with state ``-``.
     """
-    applies = isinstance(doc, dict) and doc.get("tvl_version") == REALIZATION_VERSION
+    applies = isinstance(doc, dict) and doc.get("tvl_version") in REALIZATION_VERSIONS
     analysis = RealizationAnalysis(applies=applies)
     if not isinstance(doc, dict):
         return analysis

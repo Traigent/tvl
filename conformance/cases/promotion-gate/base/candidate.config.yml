@@ -1,0 +1,5 @@
+config_id: demo.default
+module_id: demo.gate
+assignments:
+  model: small
+  retries: 3

@@ -1,0 +1,20 @@
+case_format: tvl-gate-case/1
+id: P06
+description: a missing assignment
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.config.yml:
+    assignments:
+      retries: null
+  candidate.bundle.yml:
+    evaluation:
+      config_digest: f47492428cff3295955197ededb07f14d71911914245b2c16f6b8065093d9b0b
+expected:
+  exit_code: 2
+  code: invalid_configuration
+  absent:
+  - decision
+  issues:
+  - code: missing_assignment
+    path: retries

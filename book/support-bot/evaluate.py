@@ -2,12 +2,17 @@
 """Run one configuration over a split of the synthetic tickets and write an evidence bundle.
 
 The bundle has exactly the shape of spec/promotion-evidence-contract.md:
-bundle_id, config_id, module_id, objective_values.<name>.samples (one value per
-ticket) and, if the module declares chance constraints, chance_outcomes.<name>
-with the violation and trial counts.
-Because the bundle comes from the simulator in bot.py, `summary.synthetic` is
-true and the default file name contains ".synthetic.": the numbers are not
-measurements of a real bot.
+bundle_id, config_id, module_id, an `evaluation` block, objective_values.<name>.samples
+(one value per ticket) and, if the module declares chance constraints,
+chance_outcomes.<name> with the violation and trial counts.
+The `evaluation` block says which evaluation set and environment snapshot the numbers
+come from (copied from the module, which pins them) and, in `config_digest`, which
+settings were measured (the digest of the configuration's assignments). It is this
+script's declaration: the gate compares it with the module but cannot check how the
+numbers were produced.
+Because the bundle comes from the simulator in bot.py, its first lines say SYNTHETIC and
+the default file name contains ".synthetic.": the numbers are not measurements of a real
+bot.
 
     python book/support-bot/evaluate.py \
         --module spec/examples/book/ch05/support-bot.tvl.yml \
@@ -22,13 +27,13 @@ agent to produce a real bundle; see the README.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import random
 import sys
 from pathlib import Path
 
 import yaml
+from tvl.configuration import config_digest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -92,7 +97,6 @@ def evaluate_config(module: dict, config: dict, tickets: list[dict], seed: int,
         raise SystemExit(f"no sample extractor for objectives: {unknown}")
     assignments = config["assignments"]
     results = [bot.run_bot(assignments, t, seed) for t in tickets]  # <- swap in your agent here
-    ids = [t["id"] for t in tickets]
     objective_values = {name: {"samples": [SAMPLE_OF[name](r) for r in results]} for name in names}
     # The comparison is paired: both bundles ran the same tickets, in the same order.
     for name in names:
@@ -101,6 +105,7 @@ def evaluate_config(module: dict, config: dict, tickets: list[dict], seed: int,
         "bundle_id": bundle_id,
         "config_id": config["config_id"],
         "module_id": module["tvl"]["module"],
+        "evaluation": evaluation_block(module, config, split),
         "objective_values": objective_values,
     }
     if chance_names:
@@ -109,21 +114,30 @@ def evaluate_config(module: dict, config: dict, tickets: list[dict], seed: int,
             name: {"violations": sum(1 for r in results if VIOLATION_OF[name](r)), "trials": len(results)}
             for name in chance_names
         }
-    bundle["summary"] = {
-        "synthetic": True,
-        "note": bot.SIMULATOR_NOTE,
-        "seed": seed,
-        "split": split,
-        "n_tickets": len(tickets),
-        "ticket_ids_sha256": hashlib.sha256(",".join(ids).encode()).hexdigest()[:16],
-    }
     return bundle
+
+
+def evaluation_block(module: dict, config: dict, split: str) -> dict:
+    """What this evaluator declares about its evidence: the set, its pins, the snapshot, the settings.
+
+    The module pins the evaluation set (its holdout when it declares one) and the environment
+    snapshot; the simulator evaluates exactly that set, so the pins are copied. Run on any other
+    split, the block names that split, and the gate then refuses the bundle as evidence."""
+    pinned = (module.get("evaluation_set") or {}).get("holdout") or module["evaluation_set"]
+    block = {"dataset": pinned["dataset"] if split == "eval" else f"{pinned['dataset']}#{split}"}
+    for key in ("seed", "digest"):
+        if key in pinned:
+            block[key] = pinned[key]
+    block["snapshot_id"] = module["environment"]["snapshot_id"]
+    block["config_digest"] = config_digest(config)
+    return block
 
 
 def dump_bundle(bundle: dict) -> str:
     header = (
         "# SYNTHETIC evidence bundle, written by book/support-bot/evaluate.py from the\n"
         "# simulator in bot.py. Not a measurement of any real bot or model.\n"
+        "# The evaluation block is the evaluator's declaration; the gate cannot verify it.\n"
     )
     return header + yaml.safe_dump(bundle, sort_keys=False, default_flow_style=None, width=100)
 

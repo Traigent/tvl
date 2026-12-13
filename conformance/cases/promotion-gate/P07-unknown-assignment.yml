@@ -1,0 +1,19 @@
+case_format: tvl-gate-case/1
+id: P07
+description: an assignment the module does not declare
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  candidate.config.yml:
+    assignments:
+      extra: 1
+  candidate.bundle.yml:
+    evaluation:
+      config_digest: 24a2dd415b67229fbebd65addd41c8f0168bb8a388130285605e0a8e631602a9
+expected:
+  exit_code: 2
+  code: invalid_configuration
+  absent:
+  - decision
+  issues:
+  - code: unknown_assignment

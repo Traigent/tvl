@@ -1,0 +1,13 @@
+id: K12a
+description: "model in {small, large} is accepted"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: model, type: "enum[str]", domain: [small, large, huge]}
+structural:
+  - "model in {small, large}"
+expect:
+  structural: {exit: 0, status: passed}
+  validate: {error_codes: []}
+  configs:
+    - {assignments: {model: small}, ok: true}
+    - {assignments: {model: huge}, ok: false, codes: [constraint_failed]}

@@ -1,0 +1,26 @@
+case_format: tvl-gate-case/1
+id: P21
+description: 'a wrong dataset and mixed forms: step 3 wins over step 4'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+changes:
+  incumbent.bundle.yml:
+    evaluation:
+      dataset: demo_tuning
+    objective_values:
+      accuracy:
+        samples:
+        - 0.78
+        - 0.8
+        - 0.82
+        mean: null
+        std: null
+        n: null
+expected:
+  exit_code: 2
+  code: evidence_mismatch
+  absent:
+  - decision
+  - readiness_issues
+  issues:
+  - code: evidence_mismatch

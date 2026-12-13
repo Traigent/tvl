@@ -1,0 +1,30 @@
+tvl:
+  module: demo.gate
+tvl_version: "1.9"
+environment:
+  snapshot_id: "2026-12-01T00:00:00Z"
+evaluation_set:
+  dataset: demo_tuning
+  seed: 7
+  holdout:
+    dataset: demo_holdout
+    seed: 11
+    digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+tvars:
+  - name: model
+    type: enum[str]
+    domain: [small, large]
+  - name: retries
+    type: int
+    domain: { range: [0, 5] }
+constraints:
+  structural:
+    - expr: "model = large => retries <= 2"
+objectives:
+  - name: accuracy
+    direction: maximize
+promotion_policy:
+  dominance: epsilon_pareto
+  alpha: 0.05
+  min_effect:
+    accuracy: 0.01

@@ -1,0 +1,15 @@
+id: K17
+description: "every issue of a refused formula is listed, with the same constraint index and path, by the three tools"
+rfc: "RFC 0015 section 2.7"
+tvars:
+  - {name: n, type: int, domain: {range: [0, 5]}}
+structural:
+  - "n > 1.5 or n > 2.5"
+expect:
+  structural: {exit: 2, status: undecided, code: constraint_type_mismatch}
+  validate: {error_codes: [constraint_type_mismatch]}
+  issues:
+    - [constraint_type_mismatch, 0, [constraints, structural, 0, expr, literal, 0, 0]]
+    - [constraint_type_mismatch, 0, [constraints, structural, 0, expr, literal, 1, 0]]
+  configs:
+    - {assignments: {n: 2}, ok: false, codes: [constraint_type_mismatch, constraint_type_mismatch]}

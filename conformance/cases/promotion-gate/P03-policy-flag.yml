@@ -1,0 +1,15 @@
+case_format: tvl-gate-case/1
+id: P03
+description: '--policy without the module: usage error'
+spec_refs:
+- formalization/rfc-0015-the-gate-judges-the-whole-contract.md#5-conformance
+command:
+  drop:
+  - module
+  - config
+  extra:
+  - --policy
+  - '{module}'
+expected:
+  exit_code: 2
+  usage_error: true
