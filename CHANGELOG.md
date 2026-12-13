@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-13
+
+Breaking: the gate's `--policy` option is removed; pass `--config` (RFC 0015). Language version 1.9.
+
 ### Added
 
 - TVL 1.8, static side of RFC 0013 (Requirements and Realizations, accepted 2026-12-07): the root `realizations` section (`RealizationDecl`, `ImplementationRef`, `RealizationExamples`), `blocks_promotion` on requirements, the `latency_ms` aggregate metric, and the `evaluation_set` keys `version`, `examples` and `holdout` (`dataset`, `seed`, `digest`, `examples`, `sealed`). A checker predicate is allowed as the `violation` of a `zero_tolerance` requirement, and a promotion-phase `aggregate_bound` monitor on `evaluation_set` with `exact_aggregate_v1` is accepted statically; their gate meaning is described below. Version-gated: a module using them must declare `tvl_version: "1.8"` (`declared_version_below_constructs` otherwise).
