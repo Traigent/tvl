@@ -135,15 +135,6 @@ FUNCS = {
 
 nan = float("nan")
 
-# gate_superiority_at_alpha sets alpha exactly equal to the superiority p-value
-# to pin the strict ``p < alpha`` comparison. The p-value comes from scipy, so it
-# is computed with the installed scipy; a recorded literal sits ~1e-12 off the
-# boundary on another scipy release and flips the decision (tvl#253).
-_SUPERIORITY_AT_ALPHA = _samples(
-    "acc", "maximize", 0.02, [0.8, 0.82, 0.79, 0.81, 0.83, 0.8], [0.81, 0.84, 0.8, 0.83, 0.85, 0.82], False
-).p_value_super
-
-
 CASES = [('samples_single_inc',
   'samples',
   ('q', 'maximize', 0.0, [0.5], [0.5, 0.6], False),

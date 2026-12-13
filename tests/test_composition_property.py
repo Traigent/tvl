@@ -267,8 +267,7 @@ def _pack_doc(rng: random.Random, tag: str, floors: dict, version: str) -> dict:
         key = ("rate", slot[1]) if slot[0] in {"rec", "live", "burn"} else slot
         if slot[0] in {"rec", "live", "burn"} and ("rate", slot[1]) not in slots:
             continue  # an obligation, or a burn monitor, needs the monitor it watches
-        reqs, mons = _slot(tag, slot, _slot_params(rng, floors, key, strict=rng.random() < 0.3) if False else
-                           (_slot_params(rng, floors, key, True) if rng.random() < 0.3 else floors[key]), "tenant_floor")
+        reqs, mons = _slot(tag, slot, _slot_params(rng, floors, key, True) if rng.random() < 0.3 else floors[key], "tenant_floor")
         pack["requirements"] += reqs
         pack["monitors"] += mons
         if first_primary is None and slot[0] in {"rate", "agg", "zero"}:

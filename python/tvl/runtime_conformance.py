@@ -1,7 +1,9 @@
 """Public declaration conformance. Passing these cases never enables an engine."""
 from __future__ import annotations
+from contextlib import ExitStack
 from fractions import Fraction
 import json
+from unittest import mock
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Sequence, Set, Tuple
 from tvl.canonical import canonical_json_digest
@@ -773,20 +775,23 @@ def run_gate_case(case: Mapping[str, Any], *, case_path: Path) -> None:
         argv.append("--json")
         from tvl_tools.tvl_ci_gate.cli import main as gate_main
         solver_calls: List[str] = []
-        if expected.get("no_solver_call"):
-            import tvl.structural_sat as structural_sat
-            original = structural_sat.check_structural
-
-            def spy(*args: Any, **kwargs: Any) -> Any:
-                solver_calls.append("check_structural")
-                return original(*args, **kwargs)
-
-            structural_sat.check_structural = spy  # type: ignore[assignment]
-        try:
-            exit_code, stdout_text, _stderr = run_main(gate_main, argv)
-        finally:
+        with ExitStack() as spies:
             if expected.get("no_solver_call"):
-                structural_sat.check_structural = original  # type: ignore[assignment]
+                import tvl.constraints as constraints_module
+                import tvl.structural_sat as structural_sat
+                # Every solver entry point the library has; each wraps the real function and records the call.
+                for module_obj, entry in (
+                    (structural_sat, "check_structural"),
+                    (constraints_module, "check_structural_satisfiable"),
+                ):
+                    wrapped = getattr(module_obj, entry)
+
+                    def record(*args: Any, _wrapped: Any = wrapped, _entry: str = entry, **kwargs: Any) -> Any:
+                        solver_calls.append(_entry)
+                        return _wrapped(*args, **kwargs)
+
+                    spies.enter_context(mock.patch.object(module_obj, entry, side_effect=record))
+            exit_code, stdout_text, _stderr = run_main(gate_main, argv)
     out = parse_output(stdout_text)
     cid = case.get("id")
     _check(exit_code == expected["exit_code"], f"{cid}: exit code {exit_code} != {expected['exit_code']}")

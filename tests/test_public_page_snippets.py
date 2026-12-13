@@ -96,7 +96,7 @@ def _help_text(tool):
             try:
                 main()
             except SystemExit:
-                pass
+                pass  # --help exits after printing; the captured output is what is asserted
     finally:
         sys.argv = old
     return out.getvalue()

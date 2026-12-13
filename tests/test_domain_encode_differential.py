@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import math
 from collections.abc import Callable
 from pathlib import Path
 from types import CodeType, FunctionType
@@ -83,7 +84,7 @@ def _values() -> list[Any]:
 
 
 def _is_integral_float(value: Any) -> bool:
-    return isinstance(value, float) and value == value and value not in (float("inf"), float("-inf")) and value == int(value)
+    return isinstance(value, float) and not math.isnan(value) and value not in (float("inf"), float("-inf")) and value == int(value)
 
 
 def _is_bool_rule_input(kind: Any, value: Any, enum: Any = None) -> bool:

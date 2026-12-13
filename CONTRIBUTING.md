@@ -37,14 +37,14 @@ Run what is relevant to your change before opening a pull request. CI runs the P
 
 | Area | Command |
 |------|---------|
-| Python tests (CI) | `pytest -q tests` |
+| Python tests (CI) | `pytest -q -n auto tests` |
 | Conformance suite | `pytest -q tests/test_conformance_suite.py` |
 | Runtime conformance fixture integrity (TVL 1.3 to 1.5 cases) | `python conformance/tools/check_runtime_cases.py` |
 | Lean proofs (CI) | `cd proofs && lake build` (needs the Lean toolchain from [elan](https://github.com/leanprover/elan); CI also rejects `sorry`, `admit` and `axiom` in `proofs/`) |
 | Website (CI) | `cd website && pnpm install --frozen-lockfile && pnpm run test && pnpm run build` |
 | VS Code extension (CI) | `cd vscode-tvl && npm ci --ignore-scripts && TVL_REQUIRE_CLI=1 npm test` (requires the repository-root `.venv` setup above) |
 
-The conformance suite is also part of `pytest -q tests`; the second row runs it alone.
+The conformance suite is also part of `pytest -q -n auto tests`; the second row runs it alone.
 
 When you add or change an example, run the tools on it:
 

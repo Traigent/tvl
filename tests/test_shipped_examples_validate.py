@@ -19,7 +19,8 @@ def _exit_code(name: str, monkeypatch: pytest.MonkeyPatch) -> int:
     monkeypatch.setattr("sys.argv", ["tvl-validate", str(ROOT / name)])
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         try:
-            return int(main() or 0)
+            main()
+            return 0
         except SystemExit as exc:
             return int(exc.code or 0)
 

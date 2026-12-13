@@ -292,7 +292,8 @@ def test_json_structural_parse_error(monkeypatch, capsys, tmp_path) -> None:
     assert doc["error"].startswith("invalid structural constraint: ")
     doc["error"] = "<e>"
     # The complete issue list of the module's constraints (the one the linter and the configuration check report).
-    assert [(i["code"], i["constraint_index"], i["path"]) for i in doc.pop("issues")] == [
+    issues = doc.pop("issues")
+    assert [(i["code"], i["constraint_index"], i["path"]) for i in issues] == [
         ("invalid_structural_expression", 0, ["constraints", "structural", 0, "when"])
     ]
     assert doc == {
