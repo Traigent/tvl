@@ -33,7 +33,7 @@ dev = [
   "z3-solver>=4.12; platform_system != 'Windows'",  # optional
   "mkdocs-material[imaging]>=9.2",
   "pytest>=8",
-  "pytest-xdist>=3.6,<3.9",
+  "pytest-xdist>=3.6,<3.10",
   "datasets>=3",
   "huggingface_hub>=0.31",
 ]
