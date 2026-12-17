@@ -689,6 +689,19 @@ def test_a_meet_protects_what_either_operand_protects(first: list, second: list)
     assert _merged(_external_rule(first), _external_rule(second), is_meet=True)["protects"] == ["a", "b", "c"]
 
 
+@pytest.mark.parametrize("pack_first", [True, False])
+@pytest.mark.parametrize("lint_result", [False, True])
+def test_a_meet_with_a_pack_keeps_blocking_promotion_through_the_api(pack_first: bool, lint_result: bool) -> None:
+    # RFC 0015 section 2.5: a meet blocks promotion when either operand does. The pack requirement blocks (no key), the
+    # module writes false, so the result must not carry the module's false, in either operand order.
+    pack = _pack("f")
+    module = _module(max_rate=0.05)
+    module["requirements"][0]["blocks_promotion"] = False
+    first, second = (pack, module) if pack_first else (module, pack)
+    composed, _ = compose_runtime_documents(first, second, operation="meet", lint_result=lint_result)
+    assert composed["requirements"][0].get("blocks_promotion", True) is not False
+
+
 @pytest.mark.parametrize("first, second", [([], None), (None, [])])
 def test_a_meet_of_empty_and_absent_protects_is_the_same_in_either_order(
     first: Optional[list], second: Optional[list]

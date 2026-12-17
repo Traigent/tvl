@@ -901,6 +901,8 @@ def compose_runtime_documents(
                             raise RuntimeClosedError("runtime_name_collision", path=["monitors"])
                         merged_req = _meet_requirement_pair(pr, own, mode=mode, path=["requirements", mod_reqs_list.index(own)])
                         merged_req["name"] = str(own["name"])
+                        # Replace, not update: the meet may drop a key (blocks_promotion), and update() would keep it.
+                        own.clear()
                         own.update(merged_req)
                         pr = own
                     elif pm_name in mod_mons_by_name or (str(pr["name"]) in mod_reqs_by_name and str(pr["name"]) not in carried_reqs):
@@ -926,7 +928,9 @@ def compose_runtime_documents(
                     mr = mod_reqs_by_name[mr_name]
                     merged_req = _meet_requirement_pair(pr, mr, mode=mode, path=["requirements", mod_reqs_list.index(mr)])
                     merged_req["name"] = mr_name
-                    mod_reqs_by_name[mr_name].update(merged_req)
+                    # Replace, not update: the meet may drop a key (blocks_promotion), and update() would keep it.
+                    mr.clear()
+                    mr.update(merged_req)
                     # Pack names are aliases only after requirement identity has matched.
                     aliased_pm = dict(pm, requirement=mr_name)
                     merged_mon = _meet_monitor_pair(

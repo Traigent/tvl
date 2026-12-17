@@ -159,9 +159,10 @@ RFC 0012 makes the deployment precondition normative.
 **Composition.** Across rules of one `id`, `protects` and `admit` only tighten. An overlay keeps every name the base
 protects and may add names; a meet protects the union, written in sorted order. An overlay may drop `admit` but not add
 it, and a meet keeps it only when both operands have it. Removing a name or adding `admit` is `runtime_overlay_weakens`;
-two different `admit.tvar` values are `runtime_incompatible_replacement`. A pack rule's `protects` names follow the
-requirement its pack requirement was matched to. A pack has no tvars and cannot state `admit`, so a pack rule without
-it does not restrict a module's.
+two different `admit.tvar` values are `runtime_incompatible_replacement`. The pack schema allows neither `protects`
+nor `admit` on a pack rule, so a pack rule never restricts a module's. The composer still guards a pack document that
+reaches it unvalidated through the API: such a rule's `protects` names are mapped to the requirements its pack
+requirements matched, and a malformed `protects` is `runtime_invalid_profile`.
 
 ### 2.7 One open repair per agent
 
