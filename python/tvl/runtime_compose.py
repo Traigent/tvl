@@ -155,6 +155,7 @@ def _merge_rules(
     over_rules: Sequence[Mapping[str, Any]],
     *,
     is_meet: bool,
+    base_is_pack: bool = False,
     path: Sequence[Any] = ("responses",),
 ) -> List[Dict[str, Any]]:
     over_by_id = {str(r["id"]): dict(r) for r in over_rules if isinstance(r, Mapping) and "id" in r}
@@ -207,7 +208,27 @@ def _merge_rules(
             if not is_meet:
                 raise RuntimeClosedError("runtime_overlay_weakens", path=[*rule_path, "max_repeats"])
 
+        protects_b, protects_o = br.get("protects", []), orr.get("protects", [])
+        for names in (protects_b, protects_o):
+            if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+                raise RuntimeClosedError("runtime_invalid_profile", path=[*rule_path, "protects"])
+        if not is_meet and not set(protects_b) <= set(protects_o):
+            raise RuntimeClosedError("runtime_overlay_weakens", path=[*rule_path, "protects"])
+        # `admit` widens the search domain (RFC 0011 section 2.5): no admission is narrower than any admission,
+        # and admissions into different tvars are not comparable. A pack has no tvars, so it cannot state `admit`
+        # and its silence restricts nothing.
+        admit_b, admit_o = br.get("admit"), orr.get("admit")
+        if admit_b is not None and admit_o is not None and admit_b != admit_o:
+            raise RuntimeClosedError("runtime_incompatible_replacement", path=[*rule_path, "admit"])
+        if not is_meet and not base_is_pack and admit_b is None and admit_o is not None:
+            raise RuntimeClosedError("runtime_overlay_weakens", path=[*rule_path, "admit"])
+
         merged = copy.deepcopy(orr)
+        if is_meet:
+            if protects_b or protects_o:
+                merged["protects"] = sorted({*protects_b, *protects_o})
+            if not base_is_pack and (admit_b is None or admit_o is None):
+                merged.pop("admit", None)
         for field in ("only_while", "unless"):
             if field in merged:
                 merged[field] = canonical_guards(merged[field])
@@ -840,6 +861,7 @@ def compose_runtime_documents(
         # module monitor of its effective key (a carried floor and an agent monitor of the same key are both held to
         # it), and a name decides nothing but the error for a same-named monitor of another identity.
         carried_reqs: Set[str] = set()  # requirements this pack added to the result, shared by its monitors
+        req_alias: Dict[str, List[str]] = {}  # pack requirement name -> its names in the result, for `protects`
         for obligation in (False, True):
             for pm in pack_mons:
                 pm_name = str(pm["name"])
@@ -893,12 +915,14 @@ def compose_runtime_documents(
                     mod_mons_list.append(pm_copy)
                     mod_mons_by_name[pm_name] = pm_copy
                     matched_pack_mons[pm_name] = [("floor_only", pm_name)]
+                    req_alias.setdefault(str(pm["requirement"]), []).append(str(pr["name"]))
                     continue
 
                 matches: List[Tuple[str, str]] = []
                 for paired_mm in paired:
                     mm_name = str(paired_mm["name"])
                     mr_name = str(paired_mm["requirement"])
+                    req_alias.setdefault(str(pm["requirement"]), []).append(mr_name)
                     mr = mod_reqs_by_name[mr_name]
                     merged_req = _meet_requirement_pair(pr, mr, mode=mode, path=["requirements", mod_reqs_list.index(mr)])
                     merged_req["name"] = mr_name
@@ -954,6 +978,9 @@ def compose_runtime_documents(
                             guard["monitor"] = alias_map[guard["monitor"]]
                 if rl.get("do") == "notify":
                     rl["severity"] = rl.get("severity", "critical")
+                if "protects" in rl:
+                    rl["protects"] = list(dict.fromkeys(
+                        name for own in rl["protects"] for name in req_alias.get(str(own), [own])))
             r_name = str(pr_copy["name"])
             if r_name in mod_resps_by_name:
                 target_resp = mod_resps_by_name[r_name]
@@ -961,6 +988,7 @@ def compose_runtime_documents(
                     pr_copy.get("rules") or [],
                     target_resp.get("rules") or [],
                     is_meet=is_meet,
+                    base_is_pack=True,
                     path=["responses", mod_resps_list.index(target_resp)],
                 )
             else:

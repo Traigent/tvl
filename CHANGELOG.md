@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - `tvl-compose` overlays and pack compositions no longer accept `blocks_promotion: false` over a requirement that blocks promotion (`runtime_overlay_weakens` / `requirement_weaker_than_floor`).
+- Composition: rules of one `id` now compose `protects` and `admit` in the tightening direction only. An overlay that drops a protected requirement or adds `admit` is refused (`runtime_overlay_weakens`), a meet protects the union and keeps `admit` only when both sides have it, and different `admit.tvar` values are `runtime_incompatible_replacement`. Before, the overlay side was copied. Pack `protects` names are rewritten to the matched requirement names.
 
 ## [2.0.0] - 2026-12-13
 

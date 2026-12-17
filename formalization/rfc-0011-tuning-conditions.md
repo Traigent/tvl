@@ -156,6 +156,13 @@ this rule **in this scope** (item 3.2); and the same substitution applies to the
 Item 3.4 ("not a configuration that breached in an open episode") is checked against every open episode of the agent.
 RFC 0012 makes the deployment precondition normative.
 
+**Composition.** Across rules of one `id`, `protects` and `admit` only tighten. An overlay keeps every name the base
+protects and may add names; a meet protects the union, written in sorted order. An overlay may drop `admit` but not add
+it, and a meet keeps it only when both operands have it. Removing a name or adding `admit` is `runtime_overlay_weakens`;
+two different `admit.tvar` values are `runtime_incompatible_replacement`. A pack rule's `protects` names follow the
+requirement its pack requirement was matched to. A pack has no tvars and cannot state `admit`, so a pack rule without
+it does not restrict a module's.
+
 ### 2.7 One open repair per agent
 
 For an agent whose registered contract declares `tvl_version` 1.7 or later, at most one `optimize` attempt is open per
