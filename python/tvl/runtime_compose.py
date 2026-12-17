@@ -966,9 +966,13 @@ def compose_runtime_documents(
         # Pass 3: Responses (rewrite pack trigger.monitor aliases and merge)
         mod_resps_list = [copy.deepcopy(dict(r)) for r in (overlay.get("responses") or [])]
         mod_resps_by_name = {str(r["name"]): r for r in mod_resps_list}
-        for pr_resp in base.get("responses") or []:
+        for resp_idx, pr_resp in enumerate(base.get("responses") or []):
             pr_copy = copy.deepcopy(dict(pr_resp))
-            for rl in pr_copy.get("rules") or []:
+            for rule_idx, rl in enumerate(pr_copy.get("rules") or []):
+                names = rl.get("protects", [])
+                if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+                    raise RuntimeClosedError(
+                        "runtime_invalid_profile", path=["responses", resp_idx, "rules", rule_idx, "protects"])
                 trig = rl.get("trigger")
                 if isinstance(trig, dict) and str(trig.get("monitor")) in alias_map:
                     trig["monitor"] = alias_map[str(trig["monitor"])]

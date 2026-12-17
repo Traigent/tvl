@@ -731,6 +731,18 @@ def test_a_pack_rule_protects_the_module_requirement_its_requirement_was_matched
     assert composed["responses"][0]["rules"][0]["protects"] == ["mod_rate"]
 
 
+@pytest.mark.parametrize("protects", [7, None, "f_rate", [{}], [["f_rate"]]])
+def test_a_pack_rule_with_malformed_protects_is_an_invalid_profile(protects: Any) -> None:
+    pack, module = _pack("f", max_rate=0.05), _module(max_rate=0.05)
+    pack["responses"] = [{"name": "react", "rules": [_external_rule()]}]
+    pack["responses"][0]["rules"][0]["deploy"] = "never"
+    pack["responses"][0]["rules"][0]["protects"] = protects
+    with pytest.raises(RuntimeClosedError) as caught:
+        compose_runtime_documents(pack, module, lint_result=False)
+    assert caught.value.code == "runtime_invalid_profile"
+    assert caught.value.path == ["responses", 0, "rules", 0, "protects"]
+
+
 @pytest.mark.parametrize("operation", ["overlay", "meet"])
 def test_a_pack_cannot_state_admit_so_it_does_not_remove_the_modules(operation: str) -> None:
     pack, module = _pack("f"), _module(max_rate=0.05)

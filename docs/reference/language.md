@@ -1398,6 +1398,8 @@ monitors:
 requirement are evaluated and reported, and are left out of the promotion join: a `BREACHED` non-blocking
 monitor does not turn `Promote` into `Reject`. `tvl-ci-gate` still shows its verdict, marks it `blocks_promotion: false` in the
 evidence; the requirement table and the monitor's `requirement_verdict` carry the result (there is no separate list of non-blocking monitors, RFC 0014). Runtime monitors are unaffected.
+Composition may only tighten it: an overlay may not set `false` on a requirement its base blocks on (`runtime_overlay_weakens`),
+and a module may not set `false` on a requirement a pack floor blocks on (`requirement_weaker_than_floor`).
 
 ```yaml
 requirements:
