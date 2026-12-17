@@ -225,7 +225,7 @@ def _merge_rules(
 
         merged = copy.deepcopy(orr)
         if is_meet:
-            if protects_b or protects_o:
+            if "protects" in br or "protects" in orr:
                 merged["protects"] = sorted({*protects_b, *protects_o})
             if not base_is_pack and (admit_b is None or admit_o is None):
                 merged.pop("admit", None)

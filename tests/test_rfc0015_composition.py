@@ -689,6 +689,13 @@ def test_a_meet_protects_what_either_operand_protects(first: list, second: list)
     assert _merged(_external_rule(first), _external_rule(second), is_meet=True)["protects"] == ["a", "b", "c"]
 
 
+@pytest.mark.parametrize("first, second", [([], None), (None, [])])
+def test_a_meet_of_empty_and_absent_protects_is_the_same_in_either_order(
+    first: Optional[list], second: Optional[list]
+) -> None:
+    assert _merged(_external_rule(first), _external_rule(second), is_meet=True)["protects"] == []
+
+
 def test_an_overlay_may_not_start_admitting_models() -> None:
     with pytest.raises(RuntimeClosedError) as caught:
         _merged(_external_rule(["a"]), _external_rule(["a"], "model"), is_meet=False)
