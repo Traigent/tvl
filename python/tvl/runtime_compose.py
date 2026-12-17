@@ -287,6 +287,9 @@ def _meet_requirement_pair(
         merged["max_stale_windows"] = min(s_b, s_o)
     if mode == "meet":
         _meet_blocks_promotion(base_req, over_req, merged)
+    elif base_req.get("blocks_promotion", True) is not False and over_req.get("blocks_promotion", True) is False:
+        # RFC 0015 section 2.5: an overlay or a pack composition never stops a requirement blocking promotion.
+        raise RuntimeClosedError(weaken_code, path=[*path, "blocks_promotion"])
     return merged
 
 

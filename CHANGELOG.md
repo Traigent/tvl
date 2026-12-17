@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- `tvl-compose` overlays and pack compositions no longer accept `blocks_promotion: false` over a requirement that blocks promotion (`runtime_overlay_weakens` / `requirement_weaker_than_floor`).
+
 ## [2.0.0] - 2026-12-13
 
 Breaking: the gate's `--policy` option is removed; pass `--config` (RFC 0015). Language version 1.9.

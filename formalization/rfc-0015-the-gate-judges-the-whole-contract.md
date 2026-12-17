@@ -352,6 +352,10 @@ an absent `blocks_promotion` counts as `true` (RFC 0013 §2.2(3)), so the result
 write `false`, `true` when either writes `true`, and absent when each writes `false` or nothing and at least one writes
 nothing. `meet(a, b)` and `meet(b, a)` agree.
 
+**`blocks_promotion` in an overlay or a pack composition.** Neither may stop a requirement blocking promotion: writing
+`false` over a requirement that writes `true` or nothing is `runtime_overlay_weakens` in an overlay and
+`requirement_weaker_than_floor` in a pack composition. Writing `true`, or omitting the key, over `false` is allowed.
+
 **An omitted `min_samples` stays omitted.** A monitor that no operand gave a `min_samples` is written without one
 by a meet, an overlay or a pack composition that does not match it to a floor; the role default is read where the
 monitor is compiled or checked, and it never turns the omission into a written value that a later floor must equal.

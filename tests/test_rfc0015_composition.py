@@ -605,3 +605,48 @@ def test_meet_of_two_modules_takes_the_names_of_the_first_operand_and_the_same_c
     assert forward["tvl"] == first["tvl"] and backward["tvl"] == second["tvl"]
     strip = lambda d: {k: v for k, v in d.items() if k != "tvl"}  # noqa: E731
     assert strip(forward) == strip(backward)
+
+
+# --- blocks_promotion: an overlay or a pack composition cannot stop a requirement blocking promotion ----------------
+
+def _blocks(doc: dict, value: Optional[bool]) -> dict:
+    """``doc`` as a 1.8 document whose first requirement writes ``blocks_promotion: value`` (``None``: omits it)."""
+    out = copy.deepcopy(doc)
+    out["tvl_version"] = "1.8"
+    out["requirements"][0].pop("blocks_promotion", None)
+    if value is not None:
+        out["requirements"][0]["blocks_promotion"] = value
+    return out
+
+
+@pytest.mark.parametrize("base_value", [None, True])
+def test_overlay_cannot_stop_a_requirement_blocking_promotion(base_value: Optional[bool]) -> None:
+    base = _blocks(_module(max_rate=0.05), base_value)
+    with pytest.raises(RuntimeClosedError) as caught:
+        compose_runtime_documents(base, _blocks(base, False))
+    assert caught.value.code == "runtime_overlay_weakens"
+    assert caught.value.path[-1] == "blocks_promotion"
+
+
+@pytest.mark.parametrize("floor_value", [None, True])
+def test_module_cannot_stop_a_floor_requirement_blocking_promotion(floor_value: Optional[bool]) -> None:
+    with pytest.raises(RuntimeClosedError) as caught:
+        compose_runtime_documents(_blocks(_pack("f"), floor_value), _blocks(_module(max_rate=0.05), False))
+    assert caught.value.code == "requirement_weaker_than_floor"
+    assert caught.value.path[-1] == "blocks_promotion"
+
+
+@pytest.mark.parametrize(
+    "base_value, over_value, blocks",
+    [(False, False, False), (False, True, True), (False, None, True), (True, None, True), (None, True, True)],
+)
+def test_overlay_and_pack_may_keep_or_tighten_blocks_promotion(
+    base_value: Optional[bool], over_value: Optional[bool], blocks: bool
+) -> None:
+    base = _blocks(_module(max_rate=0.05), base_value)
+    overlaid, _ = compose_runtime_documents(base, _blocks(base, over_value))
+    floored, _ = compose_runtime_documents(
+        _blocks(_pack("f"), base_value), _blocks(_module(max_rate=0.05), over_value)
+    )
+    for composed in (overlaid, floored):
+        assert composed["requirements"][0].get("blocks_promotion", True) is blocks
