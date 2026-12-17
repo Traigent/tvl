@@ -702,6 +702,20 @@ def test_a_meet_with_a_pack_keeps_blocking_promotion_through_the_api(pack_first:
     assert composed["requirements"][0].get("blocks_promotion", True) is not False
 
 
+@pytest.mark.parametrize("pack_first", [True, False])
+@pytest.mark.parametrize("threshold_factor", [2, 14.4])
+def test_a_meet_with_an_unpaired_pack_monitor_keeps_blocking_promotion(pack_first: bool, threshold_factor: float) -> None:
+    # The pack monitor does not pair with the module's (a burn monitor beside the primary one), so the pack requirement
+    # meets the module's own requirement on the unpaired path. A meet blocks when either operand does (RFC 0015 2.5).
+    pack = _pack("f")
+    pack["monitors"][0]["decision"]["threshold_factor"] = threshold_factor
+    module = _module(max_rate=0.05)
+    module["requirements"][0]["blocks_promotion"] = False
+    first, second = (pack, module) if pack_first else (module, pack)
+    composed, _ = compose_runtime_documents(first, second, operation="meet", lint_result=False)
+    assert composed["requirements"][0].get("blocks_promotion", True) is not False
+
+
 @pytest.mark.parametrize("first, second", [([], None), (None, [])])
 def test_a_meet_of_empty_and_absent_protects_is_the_same_in_either_order(
     first: Optional[list], second: Optional[list]
