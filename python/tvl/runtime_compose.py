@@ -155,6 +155,7 @@ def _merge_rules(
     over_rules: Sequence[Mapping[str, Any]],
     *,
     is_meet: bool,
+    base_is_pack: bool = False,
     path: Sequence[Any] = ("responses",),
 ) -> List[Dict[str, Any]]:
     over_by_id = {str(r["id"]): dict(r) for r in over_rules if isinstance(r, Mapping) and "id" in r}
@@ -207,7 +208,27 @@ def _merge_rules(
             if not is_meet:
                 raise RuntimeClosedError("runtime_overlay_weakens", path=[*rule_path, "max_repeats"])
 
+        protects_b, protects_o = br.get("protects", []), orr.get("protects", [])
+        for names in (protects_b, protects_o):
+            if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+                raise RuntimeClosedError("runtime_invalid_profile", path=[*rule_path, "protects"])
+        if not is_meet and not set(protects_b) <= set(protects_o):
+            raise RuntimeClosedError("runtime_overlay_weakens", path=[*rule_path, "protects"])
+        # `admit` widens the search domain (RFC 0011 section 2.5): no admission is narrower than any admission,
+        # and admissions into different tvars are not comparable. A pack has no tvars, so it cannot state `admit`
+        # and its silence restricts nothing.
+        admit_b, admit_o = br.get("admit"), orr.get("admit")
+        if admit_b is not None and admit_o is not None and admit_b != admit_o:
+            raise RuntimeClosedError("runtime_incompatible_replacement", path=[*rule_path, "admit"])
+        if not is_meet and not base_is_pack and admit_b is None and admit_o is not None:
+            raise RuntimeClosedError("runtime_overlay_weakens", path=[*rule_path, "admit"])
+
         merged = copy.deepcopy(orr)
+        if is_meet:
+            if "protects" in br or "protects" in orr:
+                merged["protects"] = sorted({*protects_b, *protects_o})
+            if not base_is_pack and (admit_b is None or admit_o is None):
+                merged.pop("admit", None)
         for field in ("only_while", "unless"):
             if field in merged:
                 merged[field] = canonical_guards(merged[field])
@@ -287,6 +308,9 @@ def _meet_requirement_pair(
         merged["max_stale_windows"] = min(s_b, s_o)
     if mode == "meet":
         _meet_blocks_promotion(base_req, over_req, merged)
+    elif base_req.get("blocks_promotion", True) is not False and over_req.get("blocks_promotion", True) is False:
+        # RFC 0015 section 2.5: an overlay or a pack composition never stops a requirement blocking promotion.
+        raise RuntimeClosedError(weaken_code, path=[*path, "blocks_promotion"])
     return merged
 
 
@@ -837,6 +861,7 @@ def compose_runtime_documents(
         # module monitor of its effective key (a carried floor and an agent monitor of the same key are both held to
         # it), and a name decides nothing but the error for a same-named monitor of another identity.
         carried_reqs: Set[str] = set()  # requirements this pack added to the result, shared by its monitors
+        req_alias: Dict[str, List[str]] = {}  # pack requirement name -> its names in the result, for `protects`
         for obligation in (False, True):
             for pm in pack_mons:
                 pm_name = str(pm["name"])
@@ -876,6 +901,8 @@ def compose_runtime_documents(
                             raise RuntimeClosedError("runtime_name_collision", path=["monitors"])
                         merged_req = _meet_requirement_pair(pr, own, mode=mode, path=["requirements", mod_reqs_list.index(own)])
                         merged_req["name"] = str(own["name"])
+                        # Replace, not update: the meet may drop a key (blocks_promotion), and update() would keep it.
+                        own.clear()
                         own.update(merged_req)
                         pr = own
                     elif pm_name in mod_mons_by_name or (str(pr["name"]) in mod_reqs_by_name and str(pr["name"]) not in carried_reqs):
@@ -890,16 +917,20 @@ def compose_runtime_documents(
                     mod_mons_list.append(pm_copy)
                     mod_mons_by_name[pm_name] = pm_copy
                     matched_pack_mons[pm_name] = [("floor_only", pm_name)]
+                    req_alias.setdefault(str(pm["requirement"]), []).append(str(pr["name"]))
                     continue
 
                 matches: List[Tuple[str, str]] = []
                 for paired_mm in paired:
                     mm_name = str(paired_mm["name"])
                     mr_name = str(paired_mm["requirement"])
+                    req_alias.setdefault(str(pm["requirement"]), []).append(mr_name)
                     mr = mod_reqs_by_name[mr_name]
                     merged_req = _meet_requirement_pair(pr, mr, mode=mode, path=["requirements", mod_reqs_list.index(mr)])
                     merged_req["name"] = mr_name
-                    mod_reqs_by_name[mr_name].update(merged_req)
+                    # Replace, not update: the meet may drop a key (blocks_promotion), and update() would keep it.
+                    mr.clear()
+                    mr.update(merged_req)
                     # Pack names are aliases only after requirement identity has matched.
                     aliased_pm = dict(pm, requirement=mr_name)
                     merged_mon = _meet_monitor_pair(
@@ -939,9 +970,13 @@ def compose_runtime_documents(
         # Pass 3: Responses (rewrite pack trigger.monitor aliases and merge)
         mod_resps_list = [copy.deepcopy(dict(r)) for r in (overlay.get("responses") or [])]
         mod_resps_by_name = {str(r["name"]): r for r in mod_resps_list}
-        for pr_resp in base.get("responses") or []:
+        for resp_idx, pr_resp in enumerate(base.get("responses") or []):
             pr_copy = copy.deepcopy(dict(pr_resp))
-            for rl in pr_copy.get("rules") or []:
+            for rule_idx, rl in enumerate(pr_copy.get("rules") or []):
+                names = rl.get("protects", [])
+                if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+                    raise RuntimeClosedError(
+                        "runtime_invalid_profile", path=["responses", resp_idx, "rules", rule_idx, "protects"])
                 trig = rl.get("trigger")
                 if isinstance(trig, dict) and str(trig.get("monitor")) in alias_map:
                     trig["monitor"] = alias_map[str(trig["monitor"])]
@@ -951,6 +986,9 @@ def compose_runtime_documents(
                             guard["monitor"] = alias_map[guard["monitor"]]
                 if rl.get("do") == "notify":
                     rl["severity"] = rl.get("severity", "critical")
+                if "protects" in rl:
+                    rl["protects"] = list(dict.fromkeys(
+                        name for own in rl["protects"] for name in req_alias.get(str(own), [own])))
             r_name = str(pr_copy["name"])
             if r_name in mod_resps_by_name:
                 target_resp = mod_resps_by_name[r_name]
@@ -958,6 +996,7 @@ def compose_runtime_documents(
                     pr_copy.get("rules") or [],
                     target_resp.get("rules") or [],
                     is_meet=is_meet,
+                    base_is_pack=True,
                     path=["responses", mod_resps_list.index(target_resp)],
                 )
             else:

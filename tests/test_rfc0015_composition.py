@@ -19,7 +19,7 @@ import yaml
 from tvl.canonical import RuntimeClosedError
 from tvl.lints import lint_module
 from tvl.runtime_compiler import compile_runtime_document
-from tvl.runtime_compose import compose_runtime_documents
+from tvl.runtime_compose import _merge_rules, compose_runtime_documents
 from tvl.runtime_projection import token_map_template
 
 RATES = [0.01, 0.02, 0.05, 0.08, 0.1]
@@ -605,3 +605,192 @@ def test_meet_of_two_modules_takes_the_names_of_the_first_operand_and_the_same_c
     assert forward["tvl"] == first["tvl"] and backward["tvl"] == second["tvl"]
     strip = lambda d: {k: v for k, v in d.items() if k != "tvl"}  # noqa: E731
     assert strip(forward) == strip(backward)
+
+
+# --- blocks_promotion: an overlay or a pack composition cannot stop a requirement blocking promotion ----------------
+
+def _blocks(doc: dict, value: Optional[bool]) -> dict:
+    """``doc`` as a 1.8 document whose first requirement writes ``blocks_promotion: value`` (``None``: omits it)."""
+    out = copy.deepcopy(doc)
+    out["tvl_version"] = "1.8"
+    out["requirements"][0].pop("blocks_promotion", None)
+    if value is not None:
+        out["requirements"][0]["blocks_promotion"] = value
+    return out
+
+
+@pytest.mark.parametrize("base_value", [None, True])
+def test_overlay_cannot_stop_a_requirement_blocking_promotion(base_value: Optional[bool]) -> None:
+    base = _blocks(_module(max_rate=0.05), base_value)
+    with pytest.raises(RuntimeClosedError) as caught:
+        compose_runtime_documents(base, _blocks(base, False))
+    assert caught.value.code == "runtime_overlay_weakens"
+    assert caught.value.path[-1] == "blocks_promotion"
+
+
+@pytest.mark.parametrize("floor_value", [None, True])
+def test_module_cannot_stop_a_floor_requirement_blocking_promotion(floor_value: Optional[bool]) -> None:
+    with pytest.raises(RuntimeClosedError) as caught:
+        compose_runtime_documents(_blocks(_pack("f"), floor_value), _blocks(_module(max_rate=0.05), False))
+    assert caught.value.code == "requirement_weaker_than_floor"
+    assert caught.value.path[-1] == "blocks_promotion"
+
+
+@pytest.mark.parametrize(
+    "base_value, over_value, blocks",
+    [(False, False, False), (False, True, True), (False, None, True), (True, None, True), (None, True, True)],
+)
+def test_overlay_and_pack_may_keep_or_tighten_blocks_promotion(
+    base_value: Optional[bool], over_value: Optional[bool], blocks: bool
+) -> None:
+    base = _blocks(_module(max_rate=0.05), base_value)
+    overlaid, _ = compose_runtime_documents(base, _blocks(base, over_value))
+    floored, _ = compose_runtime_documents(
+        _blocks(_pack("f"), base_value), _blocks(_module(max_rate=0.05), over_value)
+    )
+    for composed in (overlaid, floored):
+        assert composed["requirements"][0].get("blocks_promotion", True) is blocks
+
+# --- protects and admit may only tighten across overlay and meet (RFC 0011 §2.5-§2.6) --------------------------------
+
+def _external_rule(protects: Optional[list] = None, admit: Optional[str] = None) -> dict:
+    rule: dict[str, Any] = {
+        "id": "new_model",
+        "trigger": {"external": "model_released", "match": {"provider_family": ["acme"]}},
+        "do": "optimize",
+        "deploy": "if_promoted",
+        "target": "search",
+    }
+    if protects is not None:
+        rule["protects"] = protects
+    if admit is not None:
+        rule["admit"] = {"tvar": admit}
+    return rule
+
+
+def _merged(base: dict, over: dict, *, is_meet: bool) -> dict:
+    return _merge_rules([base], [over], is_meet=is_meet)[0]
+
+
+@pytest.mark.parametrize("over_protects", [["a"], [], None])
+def test_an_overlay_may_not_protect_fewer_requirements(over_protects: Optional[list]) -> None:
+    with pytest.raises(RuntimeClosedError) as caught:
+        _merged(_external_rule(["a", "b"]), _external_rule(over_protects), is_meet=False)
+    assert caught.value.code == "runtime_overlay_weakens"
+    assert caught.value.path[-1] == "protects"
+
+
+def test_an_overlay_may_protect_more_requirements() -> None:
+    assert _merged(_external_rule(["a"]), _external_rule(["b", "a"]), is_meet=False)["protects"] == ["b", "a"]
+
+
+@pytest.mark.parametrize("first, second", [(["b", "a"], ["c"]), (["c"], ["b", "a"])])
+def test_a_meet_protects_what_either_operand_protects(first: list, second: list) -> None:
+    assert _merged(_external_rule(first), _external_rule(second), is_meet=True)["protects"] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("pack_first", [True, False])
+@pytest.mark.parametrize("lint_result", [False, True])
+def test_a_meet_with_a_pack_keeps_blocking_promotion_through_the_api(pack_first: bool, lint_result: bool) -> None:
+    # RFC 0015 section 2.5: a meet blocks promotion when either operand does. The pack requirement blocks (no key), the
+    # module writes false, so the result must not carry the module's false, in either operand order.
+    pack = _pack("f")
+    module = _module(max_rate=0.05)
+    module["requirements"][0]["blocks_promotion"] = False
+    first, second = (pack, module) if pack_first else (module, pack)
+    composed, _ = compose_runtime_documents(first, second, operation="meet", lint_result=lint_result)
+    assert composed["requirements"][0].get("blocks_promotion", True) is not False
+
+
+@pytest.mark.parametrize("pack_first", [True, False])
+@pytest.mark.parametrize("threshold_factor", [2, 14.4])
+def test_a_meet_with_an_unpaired_pack_monitor_keeps_blocking_promotion(pack_first: bool, threshold_factor: float) -> None:
+    # The pack monitor does not pair with the module's (a burn monitor beside the primary one), so the pack requirement
+    # meets the module's own requirement on the unpaired path. A meet blocks when either operand does (RFC 0015 2.5).
+    pack = _pack("f")
+    pack["monitors"][0]["decision"]["threshold_factor"] = threshold_factor
+    module = _module(max_rate=0.05)
+    module["requirements"][0]["blocks_promotion"] = False
+    first, second = (pack, module) if pack_first else (module, pack)
+    composed, _ = compose_runtime_documents(first, second, operation="meet", lint_result=False)
+    assert composed["requirements"][0].get("blocks_promotion", True) is not False
+
+
+@pytest.mark.parametrize("first, second", [([], None), (None, [])])
+def test_a_meet_of_empty_and_absent_protects_is_the_same_in_either_order(
+    first: Optional[list], second: Optional[list]
+) -> None:
+    assert _merged(_external_rule(first), _external_rule(second), is_meet=True)["protects"] == []
+
+
+def test_an_overlay_may_not_start_admitting_models() -> None:
+    with pytest.raises(RuntimeClosedError) as caught:
+        _merged(_external_rule(["a"]), _external_rule(["a"], "model"), is_meet=False)
+    assert caught.value.code == "runtime_overlay_weakens"
+    assert caught.value.path[-1] == "admit"
+
+
+@pytest.mark.parametrize("is_meet", [False, True])
+def test_admission_into_another_tvar_is_an_incompatible_replacement(is_meet: bool) -> None:
+    with pytest.raises(RuntimeClosedError) as caught:
+        _merged(_external_rule(["a"], "model"), _external_rule(["a"], "judge"), is_meet=is_meet)
+    assert caught.value.code == "runtime_incompatible_replacement"
+
+
+@pytest.mark.parametrize("base_admit, over_admit, is_meet", [
+    ("model", None, False), ("model", None, True), (None, "model", True),
+])
+def test_the_narrower_admission_wins(base_admit: Optional[str], over_admit: Optional[str], is_meet: bool) -> None:
+    merged = _merged(_external_rule(["a"], base_admit), _external_rule(["a"], over_admit), is_meet=is_meet)
+    assert "admit" not in merged
+
+
+def test_a_pack_rule_protects_the_module_requirement_its_requirement_was_matched_to() -> None:
+    pack, module = _pack("f", max_rate=0.05), _module(max_rate=0.05)
+    pack["tvl_version"] = module["tvl_version"] = "1.7"
+    for doc, monitor, requirement in ((pack, "f_prom", "f_rate"), (module, "mod_prom", "mod_rate")):
+        doc["monitors"].append({
+            "name": monitor, "requirement": requirement, "phase": "promotion",
+            "evidence": {"source": "evaluation_set"},
+            "decision": {"method": "clopper_pearson_rational_v2", "confidence": 0.95, "min_samples": 200},
+        })
+    pack["responses"] = [{"name": "react", "rules": [_external_rule(["f_rate"])]}]
+    pack["responses"][0]["rules"][0]["deploy"] = "never"
+    module["responses"] = copy.deepcopy(pack["responses"])
+    module["responses"][0]["rules"][0]["protects"] = ["mod_rate"]
+    composed, _ = compose_runtime_documents(pack, module, lint_result=False)
+    assert composed["responses"][0]["rules"][0]["protects"] == ["mod_rate"]
+    del module["responses"]
+    composed, _ = compose_runtime_documents(pack, module, lint_result=False)
+    assert composed["responses"][0]["rules"][0]["protects"] == ["mod_rate"]
+
+
+@pytest.mark.parametrize("protects", [7, None, "f_rate", [{}], [["f_rate"]]])
+def test_a_pack_rule_with_malformed_protects_is_an_invalid_profile(protects: Any) -> None:
+    pack, module = _pack("f", max_rate=0.05), _module(max_rate=0.05)
+    pack["responses"] = [{"name": "react", "rules": [_external_rule()]}]
+    pack["responses"][0]["rules"][0]["deploy"] = "never"
+    pack["responses"][0]["rules"][0]["protects"] = protects
+    with pytest.raises(RuntimeClosedError) as caught:
+        compose_runtime_documents(pack, module, lint_result=False)
+    assert caught.value.code == "runtime_invalid_profile"
+    assert caught.value.path == ["responses", 0, "rules", 0, "protects"]
+
+
+@pytest.mark.parametrize("operation", ["overlay", "meet"])
+def test_a_pack_cannot_state_admit_so_it_does_not_remove_the_modules(operation: str) -> None:
+    pack, module = _pack("f"), _module(max_rate=0.05)
+    pack["tvl_version"] = module["tvl_version"] = "1.7"
+    pack["responses"] = [{"name": "react", "rules": [_external_rule()]}]
+    pack["responses"][0]["rules"][0]["deploy"] = "never"
+    module["responses"] = copy.deepcopy(pack["responses"])
+    module["responses"][0]["rules"][0]["admit"] = {"tvar": "model"}
+    composed, _ = compose_runtime_documents(pack, module, operation=operation, lint_result=False)
+    assert composed["responses"][0]["rules"][0]["admit"] == {"tvar": "model"}
+
+
+@pytest.mark.parametrize("malformed", [7, "a", [{}]])
+def test_a_malformed_protects_is_a_closed_error(malformed: Any) -> None:
+    with pytest.raises(RuntimeClosedError) as caught:
+        _merged(_external_rule(["a"]), _external_rule(malformed), is_meet=True)
+    assert caught.value.code == "runtime_invalid_profile"
