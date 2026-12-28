@@ -247,7 +247,8 @@ def epsilon_pareto_gate(
        Holdout count of 12 is promoted.
 
     The function itself refuses malformed evidence (``SchemaError``) and a band alpha that is not above 0
-    and below 0.5, or a ``min_effect`` that is not a finite number (``ParseError``).
+    and below 0.5, or a ``min_effect`` that is not a mapping, has no entry for a standard objective,
+    or holds a value that is not a finite number (``ParseError``).
 
     Raises:
         SchemaError: an objective entry is not in the canonical form (a closed object holding
@@ -266,6 +267,8 @@ def epsilon_pareto_gate(
 
     alpha = policy.get("alpha", 0.05)
     min_effects = policy.get("min_effect", {})
+    if not isinstance(min_effects, dict):
+        raise ParseError("promotion_policy.min_effect must map each objective name to a finite number")
     adjust = policy.get("adjust", "holm")
     chance_constraints = policy.get("chance_constraints", [])
 
@@ -531,6 +534,11 @@ def _parse_objectives(
                 f"Objective '{name}' has invalid direction {direction!r}; "
                 f"expected one of {sorted(_VALID_DIRECTIONS)}"
             )
+        # A missing entry is an error, not a margin of 0: the default hid a
+        # forgotten or misspelt objective name and still returned a verdict.
+        # A banded objective is tested by its band and has no min_effect.
+        if band is None and name not in min_effects:
+            raise ParseError(f"promotion_policy.min_effect has no entry for objective '{name}'")
         epsilon = min_effects.get(name, 0.0)
         if not _is_finite_real(epsilon):
             raise ParseError(f"min_effect of objective '{name}' must be a finite number")

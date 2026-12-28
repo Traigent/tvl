@@ -209,7 +209,7 @@ def test_values_too_large_to_compare_never_promote_and_never_crash(tmp_path, mon
 BAND = [{"name": "length", "band": {"target": [95, 105], "alpha": 0.05}}]
 IN_BAND = {"mean": 100, "std": 2, "n": 50}
 SAMPLES = {"samples": [100, 101, 99, 100, 102, 98]}
-POLICY = {"alpha": 0.05, "min_effect": {}, "adjust": "none"}
+POLICY = {"alpha": 0.05, "min_effect": {"quality": 0.0}, "adjust": "none"}
 CHANCE_POLICY = {**POLICY, "chance_constraints": [{"name": "harm", "threshold": 0.05, "confidence": 0.95}]}
 QUALITY = [{"name": "quality", "direction": "maximize"}]
 

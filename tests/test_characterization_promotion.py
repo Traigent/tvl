@@ -2297,11 +2297,24 @@ CASES = [('samples_single_inc',
                  'fdr_controlled_at': None}})))]
 
 
+def write_out_zero_margins(policy, objectives):
+    """Give each standard objective without a min_effect entry an explicit 0.0.
+
+    The cases were recorded when the gate used 0.0 for a missing entry. The gate now refuses
+    a missing entry (#161), so the margin is written out; the expected results are unchanged."""
+    margins = policy.setdefault("min_effect", {})
+    for objective in objectives:
+        if isinstance(objective, dict) and objective.get("name") and "band" not in objective:
+            margins.setdefault(objective["name"], 0.0)
+
+
 @pytest.mark.parametrize("case_id,fn,args,kwargs,expected", CASES, ids=[c[0] for c in CASES])
 def test_pinned_case(case_id, fn, args, kwargs, expected):
     func = FUNCS[fn]
     args = copy.deepcopy(args)
     kwargs = copy.deepcopy(kwargs)
+    if func is epsilon_pareto_gate and isinstance(args[2], dict) and expected[1] != "ParseError":
+        write_out_zero_margins(args[2], args[3] or [])
     if expected[0] == "raises":
         with pytest.raises(Exception) as info:
             func(*args, **kwargs)
