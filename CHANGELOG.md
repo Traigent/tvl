@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- `epsilon_pareto_gate` raises `ParseError` when `promotion_policy.min_effect` is not a mapping or has no entry for a standard objective. It used a margin of 0 for a missing or misspelt name and still returned a decision. `tvl-ci-gate` already refused such modules (`missing_min_effect`); banded objectives need no entry (#161).
+
 ## [2.0.0] - 2026-12-13
 
 Breaking: the gate's `--policy` option is removed; pass `--config` (RFC 0015). Language version 1.9.

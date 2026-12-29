@@ -50,3 +50,40 @@ def test_valid_objective_still_parses() -> None:
 
     assert decision in {"Promote", "NoDecision", "Reject"}
     assert "quality" in evidence["per_objective"]
+
+
+_BETTER_ON_QUALITY_SAME_COST = (
+    {"objective_values": {"quality": {"mean": 0.70, "std": 0.02, "n": 50}, "cost": {"mean": 1.0, "std": 0.02, "n": 50}}},
+    {"objective_values": {"quality": {"mean": 0.90, "std": 0.02, "n": 50}, "cost": {"mean": 1.0, "std": 0.02, "n": 50}}},
+)
+
+
+@pytest.mark.skipif(not SCIPY_AVAILABLE, reason="scipy not available")
+@pytest.mark.parametrize(
+    "min_effect",
+    [
+        pytest.param({"quality": 0.02}, id="missing"),
+        pytest.param({"quality": 0.02, "csot": 0.1}, id="misspelt"),
+        pytest.param({"quality": 0.02, "Cost": 0.1}, id="wrong-case"),
+        pytest.param({}, id="empty"),
+        pytest.param(None, id="null"),
+        pytest.param([], id="list"),
+    ],
+)
+def test_objective_without_its_min_effect_is_rejected(min_effect: object) -> None:
+    """A forgotten margin is an error, not a margin of 0 (issue #161)."""
+    incumbent, candidate = _BETTER_ON_QUALITY_SAME_COST
+    objectives = [{"name": "quality", "direction": "maximize"}, {"name": "cost", "direction": "minimize"}]
+    policy = {"alpha": 0.05, "min_effect": min_effect, "adjust": "none"}
+
+    with pytest.raises(ParseError, match="min_effect"):
+        epsilon_pareto_gate(incumbent, candidate, policy, objectives)
+
+
+@pytest.mark.skipif(not SCIPY_AVAILABLE, reason="scipy not available")
+def test_policy_without_min_effect_is_rejected() -> None:
+    incumbent, candidate = _BETTER_ON_QUALITY_SAME_COST
+    objectives = [{"name": "quality", "direction": "maximize"}]
+
+    with pytest.raises(ParseError, match="min_effect"):
+        epsilon_pareto_gate(incumbent, candidate, {"alpha": 0.05, "adjust": "none"}, objectives)
