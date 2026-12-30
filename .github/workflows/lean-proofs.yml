@@ -55,7 +55,7 @@ jobs:
       # `lake build`; it also caches proofs/.lake via actions/cache so repeat
       # builds of an unchanged manifest are fast.
       - name: Build Lean proofs
-        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+        uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
         with:
           lake-package-directory: proofs
           build: "true"
